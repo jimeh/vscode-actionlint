@@ -369,12 +369,17 @@ suite("toDiagnostics", () => {
     assert.strictEqual(at(diags, 0).severity, vscode.DiagnosticSeverity.Hint);
   });
 
-  test("invalid override value falls through to default", () => {
-    const diags = toDiagnostics([makeError({ kind: "expression" })], {
-      expression: "bogus",
+  for (const value of ["bogus", "constructor"]) {
+    test(`invalid override "${value}" falls through to default`, () => {
+      const diags = toDiagnostics([makeError({ kind: "expression" })], {
+        expression: value,
+      });
+      assert.strictEqual(
+        at(diags, 0).severity,
+        vscode.DiagnosticSeverity.Error,
+      );
     });
-    assert.strictEqual(at(diags, 0).severity, vscode.DiagnosticSeverity.Error);
-  });
+  }
 
   test("sets message from error", () => {
     const diags = toDiagnostics([makeError({ message: "unexpected key" })]);

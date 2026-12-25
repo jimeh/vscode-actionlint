@@ -1523,6 +1523,39 @@ suite("ActionlintLinter — engine failures", () => {
     ]);
   });
 
+  test("arbitre runs from the directory that holds .github", async () => {
+    // Outside the workspace folder. A stub, since a real document would
+    // stay open and be linted in later tests.
+    const root = path.join(os.tmpdir(), "elsewhere");
+    const uri = vscode.Uri.file(
+      path.join(root, ".github", "workflows", "action.yml"),
+    );
+    const doc = {
+      uri,
+      languageId: "yaml",
+      getText: () => "on: push\n",
+    } as vscode.TextDocument;
+    const runner = createMockRunner({ errors: [] });
+    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    const target = () => {
+      const call = at(runner.calls, runner.calls.length - 1);
+      return { filePath: call[1], cwd: call[3] };
+    };
+
+    await linter.lintDocument(doc);
+    assert.deepStrictEqual(target(), {
+      filePath: uri.fsPath,
+      cwd: path.dirname(uri.fsPath),
+    });
+
+    await setGlobal("engine", "arbitre");
+    await linter.lintDocument(doc);
+    assert.deepStrictEqual(target(), {
+      filePath: ".github/workflows/action.yml",
+      cwd: vscode.Uri.file(root).fsPath,
+    });
+  });
+
   test("disabling cancels an in-flight lint", async () => {
     const { runner, calls } = createGatedRunner();
     const doc = await openFixture("valid.yml");

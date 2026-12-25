@@ -99,9 +99,10 @@ trigger lints in the next test.
 
 ## Gotchas
 
-- Error text from arbitre can quote workspace files. Show it with `appendText`
-  in tooltips and `withoutLinks` in notifications, because both render
-  `[label](command:id)` as a clickable command.
+- Error text from arbitre can quote workspace files. Show it with
+  `appendUntrustedText` in tooltips and `withoutLinks` in notifications, because
+  both render `[label](command:id)` as a clickable command. Tooltips do the same
+  for `<command:id>`, which VS Code's own `appendText` does not escape.
 
 - `actionlint -init-config` creates the config at the git root, not the CWD.
   Tests that need this command to target the fixture directory must run

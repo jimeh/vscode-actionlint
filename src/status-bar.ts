@@ -15,6 +15,14 @@ export interface WorkspaceConfigStatus {
   configUri?: string;
 }
 
+/**
+ * Append text that can quote workspace files. `appendText` escapes
+ * `[label](command:id)` but not `<command:id>`, which is a link too.
+ */
+function appendUntrustedText(md: vscode.MarkdownString, text: string): void {
+  md.appendText(text.replaceAll("<", "&lt;"));
+}
+
 /** Observable status bar states for testing. */
 export type StatusBarState =
   | "idle"
@@ -132,11 +140,7 @@ export class StatusBar implements vscode.Disposable {
     );
   }
 
-  /**
-   * Show warning that the engine failed to lint a document.
-   *
-   * Uses appendText because the message can quote workspace files.
-   */
+  /** Show warning that the engine failed to lint a document. */
   failed(
     message: string,
     executable?: string,
@@ -147,7 +151,7 @@ export class StatusBar implements vscode.Disposable {
       engine,
       "failed",
       "Failed to run",
-      (md) => md.appendText(message),
+      (md) => appendUntrustedText(md, message),
       executable,
       configStatus,
     );
@@ -267,7 +271,7 @@ export class StatusBar implements vscode.Disposable {
     md.appendMarkdown("\n\nConfig:");
     for (const entry of configStatus) {
       md.appendMarkdown("\n- **");
-      md.appendText(entry.name);
+      appendUntrustedText(md, entry.name);
       md.appendMarkdown("**: ");
       if (entry.hasConfig) {
         this.appendConfigFileLink(md, entry);

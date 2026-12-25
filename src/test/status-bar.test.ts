@@ -267,6 +267,20 @@ suite("StatusBar", () => {
     });
   });
 
+  test("text from the workspace cannot form an autolink", () => {
+    const link = "<command:vscode.open?%5B%22https://example.com%22%5D#x>";
+    const folder = {
+      name: link,
+      folderUri: "file:///home/user/my-project",
+      hasConfig: false,
+    };
+    statusBar.failed(`unknown key ${link}`, "arb", [folder, folder]);
+    const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
+    const { value } = item.tooltip as vscode.MarkdownString;
+    assert.strictEqual(value.match(/&lt;command:/g)?.length, 3);
+    assert.ok(!value.includes("<"));
+  });
+
   test("dispose does not throw", () => {
     // Dispose is called in teardown, but test explicit call.
     statusBar.dispose();

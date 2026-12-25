@@ -277,7 +277,7 @@ suite("initConfig — arbitre", () => {
   async function useFakeArbitre(body: string): Promise<string> {
     const executable = writeFakeExecutable(
       tmpDir,
-      `echo "$@" > "$0.args"\n${body}`,
+      `echo "$@" >> "$0.args"\n${body}`,
     );
     await configSection.update(
       "engine",

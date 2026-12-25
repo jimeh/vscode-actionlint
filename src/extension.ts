@@ -98,7 +98,9 @@ async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
     const msg = error instanceof Error ? error.message : String(error);
     logger.error(`Failed to create .github/workflows/: ${msg}`);
     vscode.window.showErrorMessage(
-      `${engine.name}: Failed to create .github/workflows/. ` + msg,
+      withoutLinks(
+        `${engine.name}: Failed to create .github/workflows/. ${msg}`,
+      ),
     );
     return;
   }

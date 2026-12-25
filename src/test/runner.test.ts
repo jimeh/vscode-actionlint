@@ -659,6 +659,33 @@ suite("runActionlint — engine invocation", () => {
     assert.match(result.executionError ?? "", /arbitre\.jdx\.dev\/install/);
   });
 
+  test("an executable that cannot be launched is a failure", async () => {
+    // execFile throws for an empty path instead of calling back.
+    const result = await runActionlint(
+      "name: test",
+      filePath,
+      makeConfig({ engine: "arbitre", executable: "" }),
+      tmpDir,
+    );
+    assert.strictEqual(result.failure, "failed");
+    assert.match(
+      result.executionError ?? "",
+      /^arbitre could not be started: /,
+    );
+  });
+
+  test("a process ended by a signal is a failure", async () => {
+    const executable = writeFakeExecutable(tmpDir, "kill -TERM $$");
+    const result = await runActionlint(
+      "name: test",
+      filePath,
+      makeConfig({ executable }),
+      tmpDir,
+    );
+    assert.strictEqual(result.failure, "failed");
+    assert.match(result.executionError ?? "", /was killed \(SIGTERM\)/);
+  });
+
   test("exit code 3 mentioning 'not found' is not notInstalled", async () => {
     const executable = writeFakeExecutable(
       tmpDir,

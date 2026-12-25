@@ -36,6 +36,13 @@ export interface Engine {
    * to be resolved to their position in the script body.
    */
   shellcheckAtRunKey: boolean;
+  /**
+   * Whether to run in the directory that holds `.github/` instead of the
+   * workspace folder. arbitre decides from the stdin filename whether the
+   * input is a workflow, and matches it against the `paths` globs of its
+   * config only when it is relative to the repository root.
+   */
+  runsFromRepoRoot: boolean;
 }
 
 /** Maps actionlint rule kinds to VS Code diagnostic severities. */
@@ -122,6 +129,7 @@ export const ENGINES: Readonly<Record<EngineId, Engine>> = {
       shellcheckCode ? `shellcheck:${shellcheckCode}` : finding.kind,
     codePointColumns: false,
     shellcheckAtRunKey: true,
+    runsFromRepoRoot: false,
   },
   arbitre: {
     name: "arbitre",
@@ -165,5 +173,6 @@ export const ENGINES: Readonly<Record<EngineId, Engine>> = {
     },
     codePointColumns: true,
     shellcheckAtRunKey: false,
+    runsFromRepoRoot: true,
   },
 };

@@ -61,7 +61,7 @@ export function runActionlint(
   isTrusted: boolean = true,
   signal?: AbortSignal,
 ): Promise<RunResult> {
-  return new Promise((resolve) => {
+  return new Promise<RunResult>((resolve) => {
     // Already aborted — resolve immediately.
     if (signal?.aborted) {
       resolve({ errors: [] });
@@ -123,8 +123,8 @@ export function runActionlint(
           return;
         }
 
-        // Process killed (timeout, signal, etc.).
-        if (error && "killed" in error && error.killed) {
+        // Process killed by us (timeout) or ended by a signal.
+        if (error && (error.killed || error.signal)) {
           done(
             {
               errors: [],
@@ -244,5 +244,14 @@ export function runActionlint(
         // Process already exited; callback handles the error.
       }
     }
-  });
+  }).catch((error: unknown) => ({
+    // execFile throws when it cannot start a process at all, e.g. for an
+    // empty executable path.
+    errors: [],
+    failure: "failed",
+    executionError:
+      `${ENGINES[config.engine].name} could not be started: ` +
+      (error instanceof Error ? error.message : String(error)),
+    command: config.executable,
+  }));
 }

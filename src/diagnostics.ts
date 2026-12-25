@@ -16,12 +16,12 @@ const shellcheckSeverityMap: Record<string, vscode.DiagnosticSeverity> = {
 };
 
 /** Maps user-facing severity names to VS Code DiagnosticSeverity. */
-const userSeverityMap: Record<string, vscode.DiagnosticSeverity> = {
-  error: vscode.DiagnosticSeverity.Error,
-  warning: vscode.DiagnosticSeverity.Warning,
-  information: vscode.DiagnosticSeverity.Information,
-  hint: vscode.DiagnosticSeverity.Hint,
-};
+const userSeverityMap = new Map<unknown, vscode.DiagnosticSeverity>([
+  ["error", vscode.DiagnosticSeverity.Error],
+  ["warning", vscode.DiagnosticSeverity.Warning],
+  ["information", vscode.DiagnosticSeverity.Information],
+  ["hint", vscode.DiagnosticSeverity.Hint],
+]);
 
 /**
  * Derive VS Code severity from a finding.
@@ -35,12 +35,9 @@ function toSeverity(
   shellcheckSeverity: vscode.DiagnosticSeverity | undefined,
 ): vscode.DiagnosticSeverity {
   for (const key of engine.ruleKeys(finding)) {
-    const userOverride = overrides[key];
-    if (userOverride !== undefined) {
-      const severity = userSeverityMap[userOverride];
-      if (severity !== undefined) {
-        return severity;
-      }
+    const severity = userSeverityMap.get(overrides[key]);
+    if (severity !== undefined) {
+      return severity;
     }
   }
   return engine.severity(finding, shellcheckSeverity);
