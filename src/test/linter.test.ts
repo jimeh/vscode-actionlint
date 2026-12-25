@@ -1523,37 +1523,46 @@ suite("ActionlintLinter — engine failures", () => {
     ]);
   });
 
-  test("arbitre runs from the directory that holds .github", async () => {
-    // Outside the workspace folder. A stub, since a real document would
-    // stay open and be linted in later tests.
+  test("arbitre always gets a filename under .github/workflows", async () => {
     const root = path.join(os.tmpdir(), "elsewhere");
     const uri = vscode.Uri.file(
       path.join(root, ".github", "workflows", "action.yml"),
     );
+    // A stub, since a real document would stay open and be linted in
+    // later tests.
     const doc = {
       uri,
       languageId: "yaml",
       getText: () => "on: push\n",
     } as vscode.TextDocument;
+    const absolute = uri.fsPath.replaceAll("\\", "/");
     const runner = createMockRunner({ errors: [] });
     linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
-    const target = () => {
-      const call = at(runner.calls, runner.calls.length - 1);
-      return { filePath: call[1], cwd: call[3] };
-    };
 
-    await linter.lintDocument(doc);
-    assert.deepStrictEqual(target(), {
-      filePath: uri.fsPath,
-      cwd: path.dirname(uri.fsPath),
-    });
-
-    await setGlobal("engine", "arbitre");
-    await linter.lintDocument(doc);
-    assert.deepStrictEqual(target(), {
-      filePath: ".github/workflows/action.yml",
-      cwd: vscode.Uri.file(root).fsPath,
-    });
+    const workspace = vscode.workspace as { getWorkspaceFolder: unknown };
+    const original = workspace.getWorkspaceFolder;
+    try {
+      for (const [engine, folder, expected] of [
+        ["arbitre", "", ".github/workflows/action.yml"],
+        ["arbitre", ".github", absolute],
+        ["arbitre", ".github/workflows", absolute],
+        ["actionlint", ".github", "workflows/action.yml"],
+        ["actionlint", ".github/workflows", "action.yml"],
+      ] as const) {
+        const folderUri = vscode.Uri.file(path.join(root, folder));
+        workspace.getWorkspaceFolder = () => ({ uri: folderUri });
+        await setGlobal("engine", engine);
+        await linter.lintDocument(doc);
+        const call = at(runner.calls, runner.calls.length - 1);
+        assert.deepStrictEqual(
+          { filePath: call[1], cwd: call[3] },
+          { filePath: expected, cwd: folderUri.fsPath },
+          `${engine} in ${folder || "the repository"}`,
+        );
+      }
+    } finally {
+      workspace.getWorkspaceFolder = original;
+    }
   });
 
   test("disabling cancels an in-flight lint", async () => {

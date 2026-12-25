@@ -488,20 +488,26 @@ export class ActionlintLinter implements vscode.Disposable {
 
     try {
       const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
-      const { fsPath } = document.uri;
-      // isWorkflowFile matched <root>/.github/workflows/<name>.
-      const cwd = ENGINES[config.engine].runsFromRepoRoot
-        ? path.resolve(path.dirname(fsPath), "..", "..")
-        : (workspaceFolder?.uri.fsPath ?? path.dirname(fsPath));
+      const cwd =
+        workspaceFolder?.uri.fsPath ?? path.dirname(document.uri.fsPath);
 
       const key = document.uri.toString();
       const task = this.getDocState(key).task;
 
       const content = document.getText();
-      const filePath =
-        workspaceFolder || ENGINES[config.engine].runsFromRepoRoot
-          ? normalizePath(path.relative(cwd, fsPath))
-          : vscode.workspace.asRelativePath(document.uri, false);
+      let filePath = workspaceFolder
+        ? normalizePath(
+            path.relative(workspaceFolder.uri.fsPath, document.uri.fsPath),
+          )
+        : vscode.workspace.asRelativePath(document.uri, false);
+      // The relative path is too short when the workspace folder is
+      // `.github` or `.github/workflows` itself.
+      if (
+        ENGINES[config.engine].filenameSetsFileType &&
+        !filePath.includes(".github/workflows/")
+      ) {
+        filePath = normalizePath(document.uri.fsPath);
+      }
 
       if (this.isActiveDocument(document)) {
         this.statusBar.running(
