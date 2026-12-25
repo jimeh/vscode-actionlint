@@ -4,12 +4,14 @@ import * as path from "path";
 import * as os from "os";
 import { runActionlint } from "../runner";
 import type { ActionlintConfig } from "../types";
+import { at, writeFakeExecutable } from "./helpers";
 
 function makeConfig(
   overrides: Partial<ActionlintConfig> = {},
 ): ActionlintConfig {
   return {
     enable: true,
+    engine: "actionlint",
     executable: "actionlint",
     runTrigger: "onType",
     additionalArgs: [],
@@ -525,4 +527,201 @@ jobs:
     );
     assert.strictEqual(result.errors.length, 0);
   });
+});
+
+suite("runActionlint — engine invocation", () => {
+  const filePath = ".github/workflows/ci.yml";
+  const finding = JSON.stringify([
+    { message: "bad", line: 1, column: 2, kind: "expression" },
+  ]);
+  let tmpDir: string;
+
+  setup(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "actionlint-test-"));
+  });
+
+  teardown(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Fake that records its arguments and stdin next to itself. */
+  function recordingFake(): string {
+    return writeFakeExecutable(
+      tmpDir,
+      `printf '%s\\n' "$@" > "$0.args"\ncat > "$0.stdin"\necho '[]'`,
+    );
+  }
+
+  const invocations = [
+    {
+      engine: "actionlint" as const,
+      expected: [
+        "-format",
+        "{{json .}}",
+        "-stdin-filename",
+        filePath,
+        "-ignore",
+        "one",
+        "-ignore",
+        "two, three",
+        "-shellcheck",
+        "/bin/sc",
+        "-pyflakes",
+        "/bin/pf",
+      ],
+    },
+    {
+      engine: "arbitre" as const,
+      expected: [
+        "--format",
+        "json",
+        "--no-online",
+        "--stdin-filename",
+        filePath,
+        "--ignore",
+        "one",
+        "--ignore",
+        "two, three",
+        "--shellcheck",
+        "/bin/sc",
+        "--pyflakes",
+        "/bin/pf",
+      ],
+    },
+  ];
+
+  for (const { engine, expected } of invocations) {
+    test(`passes ${engine} its own arguments and the buffer`, async () => {
+      const executable = recordingFake();
+      const config = makeConfig({
+        engine,
+        executable,
+        ignoreErrors: ["one", "two, three"],
+        shellcheckExecutable: "/bin/sc",
+        pyflakesExecutable: "/bin/pf",
+        additionalArgs: ["--extra"],
+      });
+      const content = "name: 🚀\r\non: push\n";
+      const readArgs = () =>
+        fs.readFileSync(`${executable}.args`, "utf8").trimEnd().split("\n");
+
+      const result = await runActionlint(
+        content,
+        ".github\\workflows\\ci.yml",
+        config,
+        tmpDir,
+      );
+      assert.strictEqual(result.executionError, undefined);
+      assert.deepStrictEqual(readArgs(), [...expected, "--extra", "-"]);
+      assert.strictEqual(
+        fs.readFileSync(`${executable}.stdin`, "utf8"),
+        content,
+      );
+
+      // Untrusted workspaces drop additionalArgs only.
+      await runActionlint(content, filePath, config, tmpDir, false);
+      assert.deepStrictEqual(readArgs(), [...expected, "-"]);
+    });
+  }
+
+  for (const exitCode of [0, 1]) {
+    test(`returns findings on exit code ${exitCode}`, async () => {
+      const executable = writeFakeExecutable(
+        tmpDir,
+        `cat >/dev/null\necho '${finding}'\nexit ${exitCode}`,
+      );
+      const result = await runActionlint(
+        "name: test",
+        filePath,
+        makeConfig({ engine: "arbitre", executable }),
+        tmpDir,
+      );
+      assert.strictEqual(result.executionError, undefined);
+      assert.strictEqual(result.warning, undefined);
+      assert.strictEqual(result.exitCode, exitCode);
+      assert.strictEqual(at(result.errors, 0).message, "bad");
+    });
+  }
+
+  test("missing binary is notInstalled and names the setting", async () => {
+    const result = await runActionlint(
+      "name: test",
+      filePath,
+      makeConfig({
+        engine: "arbitre",
+        executable: path.join(tmpDir, "missing"),
+      }),
+      tmpDir,
+    );
+    assert.strictEqual(result.failure, "notInstalled");
+    assert.match(result.executionError ?? "", /^arbitre binary not found/);
+    assert.match(result.executionError ?? "", /actionlint\.arbitreExecutable/);
+    assert.match(result.executionError ?? "", /arbitre\.jdx\.dev\/install/);
+  });
+
+  test("exit code 3 mentioning 'not found' is not notInstalled", async () => {
+    const executable = writeFakeExecutable(
+      tmpDir,
+      'cat >/dev/null\necho "the command was not found" >&2\nexit 3',
+    );
+    const result = await runActionlint(
+      "name: test",
+      filePath,
+      makeConfig({ engine: "arbitre", executable }),
+      tmpDir,
+    );
+    assert.strictEqual(result.failure, "failed");
+    assert.match(
+      result.executionError ?? "",
+      /arbitre exited with code 3: the command was not found/,
+    );
+  });
+
+  test("survives a process that exits without reading stdin", async () => {
+    const executable = writeFakeExecutable(
+      tmpDir,
+      "echo 'bad flag' >&2\nexit 2",
+    );
+    const uncaught: Error[] = [];
+    const onUncaught = (error: Error) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      // Larger than a pipe buffer, so the write cannot complete.
+      const result = await runActionlint(
+        "x".repeat(200 * 1024),
+        filePath,
+        makeConfig({ executable }),
+        tmpDir,
+      );
+      assert.strictEqual(result.failure, "failed");
+      assert.strictEqual(result.exitCode, 2);
+      assert.match(result.executionError ?? "", /bad flag/);
+      assert.deepStrictEqual(uncaught, []);
+    } finally {
+      process.removeListener("uncaughtException", onUncaught);
+    }
+  });
+
+  for (const output of [
+    "[null]",
+    '[{"line":1,"column":1}]',
+    '[{"message":"m","line":"1","column":1}]',
+    '[{"message":"m","line":1}]',
+  ]) {
+    test(`rejects findings of the wrong shape: ${output}`, async () => {
+      const executable = writeFakeExecutable(
+        tmpDir,
+        `cat >/dev/null\necho '${output}'\nexit 1`,
+      );
+      const result = await runActionlint(
+        "name: test",
+        filePath,
+        makeConfig({ engine: "arbitre", executable }),
+        tmpDir,
+      );
+      assert.strictEqual(result.failure, "failed");
+      assert.match(result.executionError ?? "", /unexpected output format/);
+      assert.deepStrictEqual(result.errors, []);
+    });
+  }
 });

@@ -4,7 +4,7 @@ import type * as vscode from "vscode";
 
 /**
  * Normalize Windows backslashes to forward slashes.
- * Used for consistent path separators in actionlint args
+ * Used for consistent path separators in linter args
  * and regex-based path matching.
  */
 export function normalizePath(filePath: string): string {
@@ -30,40 +30,54 @@ export function isWorkflowFile(document: vscode.TextDocument): boolean {
 }
 
 /**
- * Checks whether a document is an actionlint config file.
- * Matches YAML files whose path ends with
- * `.github/actionlint.(yml|yaml)`.
+ * Checks whether a document is a config file with one of the given
+ * basenames. Matches YAML files directly inside `.github/`.
  */
-export function isActionlintConfigFile(document: vscode.TextDocument): boolean {
+export function isConfigFile(
+  document: vscode.TextDocument,
+  names: readonly string[],
+): boolean {
   if (document.languageId !== "yaml") {
     return false;
   }
   const filePath = normalizePath(document.uri.fsPath);
-  return /\.github\/actionlint\.(yml|yaml)$/.test(filePath);
+  const match = /\.github\/([^/]+)$/.exec(filePath);
+  return match !== null && names.includes(match[1]!);
 }
 
-/** Supported config file basenames, in priority order. */
-export const CONFIG_FILE_NAMES = ["actionlint.yaml", "actionlint.yml"] as const;
-
-/** Glob pattern for VS Code file system watchers. */
-export const CONFIG_FILE_GLOB = "**/.github/actionlint.{yaml,yml}";
+/**
+ * Glob pattern for VS Code file system watchers. Covers the config
+ * files of every engine.
+ */
+export const CONFIG_FILE_GLOB =
+  "**/.github/{arbitre,jactionlint,actionlint}.{yaml,yml}";
 
 /**
- * Find an existing actionlint config file in a workspace folder.
- * Checks `.github/actionlint.yaml` first, then `.yml`.
+ * Find an existing config file in a workspace folder's `.github/`,
+ * trying the given basenames in order.
  * Returns the full path and basename, or undefined if not found.
  */
 export function findConfigFile(
   workspaceRoot: string,
+  names: readonly string[],
 ): { filePath: string; baseName: string } | undefined {
   const dir = path.join(workspaceRoot, ".github");
-  for (const name of CONFIG_FILE_NAMES) {
+  for (const name of names) {
     const file = path.join(dir, name);
     if (fs.existsSync(file)) {
       return { filePath: file, baseName: name };
     }
   }
   return undefined;
+}
+
+/**
+ * Break Markdown link syntax in notification text. Notifications turn
+ * `[label](command:id)` into a clickable command, and linter output can
+ * quote arbitrary text from workspace files.
+ */
+export function withoutLinks(text: string): string {
+  return text.replaceAll("](", "] (");
 }
 
 /**

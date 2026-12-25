@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import type { ActionlintConfig } from "./types";
+import { ENGINES } from "./engines";
+import type { ActionlintConfig, EngineId } from "./types";
 
 /**
  * Resolve a setting from trusted scopes only (user/default), ignoring
@@ -45,17 +46,33 @@ function getRestrictedValue<T>(
 /**
  * Reads extension configuration from VS Code settings.
  *
- * In untrusted workspaces, executable-path settings are resolved only
- * from trusted scopes (user/default), and additional args are dropped.
+ * In untrusted workspaces, the engine and executable-path settings are
+ * resolved only from trusted scopes (user/default), and additional args
+ * are dropped.
  */
 export function getConfig(
   isTrusted: boolean = vscode.workspace.isTrusted,
 ): ActionlintConfig {
   const cfg = vscode.workspace.getConfiguration("actionlint");
 
+  const configured = getRestrictedValue<string>(
+    cfg,
+    "engine",
+    "actionlint",
+    isTrusted,
+  );
+  // settings.json can hold values outside the enum.
+  const engine: EngineId = configured === "arbitre" ? "arbitre" : "actionlint";
+
   return {
     enable: cfg.get<boolean>("enable", true),
-    executable: getRestrictedValue(cfg, "executable", "actionlint", isTrusted),
+    engine,
+    executable: getRestrictedValue<string>(
+      cfg,
+      ENGINES[engine].executableSetting,
+      engine,
+      isTrusted,
+    ),
     runTrigger: cfg.get<"onSave" | "onType">("runTrigger", "onType"),
     debounceDelay: cfg.get<number>("debounceDelay", 300),
     ignoreErrors: cfg.get<string[]>("ignoreErrors", []),

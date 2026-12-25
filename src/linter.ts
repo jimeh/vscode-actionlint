@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { CancellableTask } from "./cancellable-task";
 import { getConfig } from "./config";
 import { toDiagnostics } from "./diagnostics";
+import { ENGINES } from "./engines";
 import type { Logger } from "./logger";
 import { runActionlint, type RunResult } from "./runner";
 import type { StatusBar, WorkspaceConfigStatus } from "./status-bar";
@@ -11,23 +12,26 @@ import {
   CONFIG_FILE_GLOB,
   debounce,
   findConfigFile,
-  isActionlintConfigFile,
+  isConfigFile,
   isWorkflowFile,
   normalizePath,
+  withoutLinks,
 } from "./utils";
 
 /** Debounced function type with cancel capability. */
 type DebouncedFn = ((doc: vscode.TextDocument) => void) & { cancel(): void };
 
-/** Per-document state: lint task and optional debounce function. */
+/** Per-document state: lint task, debounce function and failure. */
 type DocState = {
   task: CancellableTask;
   debounce?: DebouncedFn;
+  /** Error message when the engine failed on the latest lint. */
+  failure?: string;
 };
 
 /**
  * Core linting orchestration. Manages event listeners, invokes
- * actionlint, and updates diagnostics and status bar.
+ * the selected engine, and updates diagnostics and status bar.
  */
 export class ActionlintLinter implements vscode.Disposable {
   private readonly diagnostics: vscode.DiagnosticCollection;
@@ -36,8 +40,8 @@ export class ActionlintLinter implements vscode.Disposable {
   private readonly runner: RunActionlint;
 
   /**
-   * Per-document state: cancellable lint task and optional
-   * debounce function. Keyed by document URI string.
+   * Per-document state: cancellable lint task, optional debounce
+   * function, and latest failure. Keyed by document URI string.
    */
   private docs = new Map<string, DocState>();
 
@@ -57,11 +61,14 @@ export class ActionlintLinter implements vscode.Disposable {
   private _configStatusCache?: WorkspaceConfigStatus[];
 
   /**
-   * Tracks global warning state for the actionlint binary.
+   * Tracks global warning state for the engine's binary.
    * "notInstalled" and "unexpectedOutput" are mutually
    * exclusive; "none" means no global warning is active.
    */
   private _globalWarning: "none" | "notInstalled" | "unexpectedOutput" = "none";
+
+  /** Engine and executable that warnings and failures belong to. */
+  private effective: Pick<ActionlintConfig, "engine" | "executable">;
 
   constructor(logger: Logger, statusBar: StatusBar, runner?: RunActionlint) {
     this.logger = logger;
@@ -69,7 +76,9 @@ export class ActionlintLinter implements vscode.Disposable {
     this.runner = runner ?? runActionlint;
     this.diagnostics =
       vscode.languages.createDiagnosticCollection("actionlint");
+    this.effective = getConfig();
 
+    this.updateStatusBarForEditor(vscode.window.activeTextEditor);
     this.registerPermanentListeners();
     this.registerTriggerListeners();
     this.lintOpenDocuments();
@@ -80,11 +89,16 @@ export class ActionlintLinter implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("actionlint")) {
           this.logger.debug("Configuration changed, re-registering listeners");
-          this.invalidateConfigStatusCache();
-          this.disposeTriggerListeners();
-          this.registerTriggerListeners();
-          this.lintOpenDocuments();
+          this.applyConfigChange();
         }
+      }),
+    );
+
+    // Trust changes which scopes restricted settings are read from.
+    this.permanentDisposables.push(
+      vscode.workspace.onDidGrantWorkspaceTrust(() => {
+        this.logger.debug("Workspace trusted, re-registering listeners");
+        this.applyConfigChange();
       }),
     );
 
@@ -108,18 +122,17 @@ export class ActionlintLinter implements vscode.Disposable {
       }),
     );
 
-    // Watch for config file changes to invalidate the cache.
+    // Watch for config file changes to invalidate the cache and
+    // re-lint, since the config affects the findings.
     const configWatcher =
       vscode.workspace.createFileSystemWatcher(CONFIG_FILE_GLOB);
-    configWatcher.onDidCreate(() => {
+    const onConfigFileEvent = () => {
       this.invalidateConfigStatusCache();
-    });
-    configWatcher.onDidChange(() => {
-      this.invalidateConfigStatusCache();
-    });
-    configWatcher.onDidDelete(() => {
-      this.invalidateConfigStatusCache();
-    });
+      this.lintOpenDocuments();
+    };
+    configWatcher.onDidCreate(onConfigFileEvent);
+    configWatcher.onDidChange(onConfigFileEvent);
+    configWatcher.onDidDelete(onConfigFileEvent);
     this.permanentDisposables.push(configWatcher);
 
     // Workspace folder changes affect config status.
@@ -130,10 +143,29 @@ export class ActionlintLinter implements vscode.Disposable {
     );
   }
 
+  /** Apply the current settings and re-lint open documents. */
+  private applyConfigChange(): void {
+    const config = getConfig();
+    if (
+      config.engine !== this.effective.engine ||
+      config.executable !== this.effective.executable
+    ) {
+      this.effective = config;
+      this._globalWarning = "none";
+      for (const state of this.docs.values()) {
+        state.failure = undefined;
+      }
+    }
+    this.invalidateConfigStatusCache();
+    this.disposeTriggerListeners();
+    this.registerTriggerListeners();
+    this.lintOpenDocuments();
+  }
+
   /**
    * Sync the status bar to reflect the diagnostics state of the
    * active editor's document. Hides the status bar when the active
-   * file is not a workflow file.
+   * file is neither a workflow file nor a config file of the engine.
    */
   private updateStatusBarForEditor(
     editor: vscode.TextEditor | undefined,
@@ -145,7 +177,7 @@ export class ActionlintLinter implements vscode.Disposable {
     }
     if (
       !isWorkflowFile(editor.document) &&
-      !isActionlintConfigFile(editor.document)
+      !isConfigFile(editor.document, ENGINES[config.engine].configFileNames)
     ) {
       this.statusBar.hide();
       return;
@@ -224,12 +256,17 @@ export class ActionlintLinter implements vscode.Disposable {
   }
 
   /** Show an error or warning notification with "Show Output" action. */
-  private showNotification(level: "error" | "warning", message: string): void {
+  private showNotification(
+    level: "error" | "warning",
+    config: ActionlintConfig,
+    message: string,
+  ): void {
     const show =
       level === "error"
         ? vscode.window.showErrorMessage
         : vscode.window.showWarningMessage;
-    void Promise.resolve(show(`actionlint: ${message}`, "Show Output")).then(
+    const text = withoutLinks(`${config.engine}: ${message}`);
+    void Promise.resolve(show(text, "Show Output")).then(
       (choice) => {
         if (choice === "Show Output") {
           this.logger.show();
@@ -261,16 +298,24 @@ export class ActionlintLinter implements vscode.Disposable {
 
   /**
    * Resolve the current status bar state from global warnings
-   * and per-document diagnostics.
+   * and the active document's failure.
    */
   private resolveStatusBarState(config: ActionlintConfig): void {
-    const configStatus = this.getWorkspaceConfigStatus();
+    const engine = ENGINES[config.engine];
+    const { executable } = config;
+    const configStatus = this.getWorkspaceConfigStatus(config);
+    const active = vscode.window.activeTextEditor?.document.uri.toString();
+    const failure =
+      active !== undefined ? this.docs.get(active)?.failure : undefined;
+
     if (this._globalWarning === "notInstalled") {
-      this.statusBar.notInstalled(config.executable, configStatus);
+      this.statusBar.notInstalled(executable, configStatus, engine);
     } else if (this._globalWarning === "unexpectedOutput") {
-      this.statusBar.unexpectedOutput(config.executable, configStatus);
+      this.statusBar.unexpectedOutput(executable, configStatus, engine);
+    } else if (failure !== undefined) {
+      this.statusBar.failed(failure, executable, configStatus, engine);
     } else {
-      this.statusBar.idle(config.executable, configStatus);
+      this.statusBar.idle(executable, configStatus, engine);
     }
   }
 
@@ -285,11 +330,13 @@ export class ActionlintLinter implements vscode.Disposable {
 
   /**
    * Build per-folder config status for all workspace folders.
-   * Each entry indicates whether `.github/actionlint.{yaml,yml}`
+   * Each entry indicates whether a config file the engine reads
    * exists in that folder. Results are cached until invalidated
    * by file system or configuration changes.
    */
-  private getWorkspaceConfigStatus(): WorkspaceConfigStatus[] {
+  private getWorkspaceConfigStatus(
+    config: ActionlintConfig,
+  ): WorkspaceConfigStatus[] {
     if (this._configStatusCache) {
       return this._configStatusCache;
     }
@@ -297,8 +344,9 @@ export class ActionlintLinter implements vscode.Disposable {
     if (!folders) {
       return [];
     }
+    const { configFileNames } = ENGINES[config.engine];
     this._configStatusCache = folders.map((folder) => {
-      const found = findConfigFile(folder.uri.fsPath);
+      const found = findConfigFile(folder.uri.fsPath, configFileNames);
       if (found) {
         return {
           name: folder.name,
@@ -345,35 +393,54 @@ export class ActionlintLinter implements vscode.Disposable {
     }
 
     const hadGlobalWarning = this._globalWarning !== "none";
+    const state = this.getDocState(document.uri.toString());
 
     if (result.executionError) {
-      this.logger.error(result.executionError);
-      const isNotFound = result.executionError.includes("not found");
-      // Only show the error notification once per not-found
-      // state. Other execution errors always notify.
-      if (!isNotFound || this._globalWarning !== "notInstalled") {
-        this.showNotification("error", result.executionError);
-      }
-      if (isNotFound) {
+      const message = result.executionError;
+      this.logger.error(message);
+      this.diagnostics.set(document.uri, []);
+      // Notify once per not-found state, and once per distinct error
+      // while any open document still has it.
+      let alreadyShown: boolean;
+      if (result.failure === "notInstalled") {
+        alreadyShown = this._globalWarning === "notInstalled";
         this._globalWarning = "notInstalled";
+        state.failure = undefined;
+      } else {
+        alreadyShown = [...this.docs.values()].some(
+          (s) => s.failure === message,
+        );
+        // The binary was found, so an earlier warning is outdated.
+        this._globalWarning = "none";
+        state.failure = message;
+      }
+      if (!alreadyShown) {
+        this.showNotification("error", config, message);
       }
       this.updateStatusBarAfterLint(document, config, hadGlobalWarning);
       return;
     }
+
+    state.failure = undefined;
 
     if (result.warning) {
       this.logger.info(result.warning);
       this.diagnostics.set(document.uri, []);
       if (this._globalWarning !== "unexpectedOutput") {
         this._globalWarning = "unexpectedOutput";
-        this.showNotification("warning", result.warning);
+        this.showNotification("warning", config, result.warning);
       }
       this.updateStatusBarAfterLint(document, config, hadGlobalWarning);
       return;
     }
 
     this._globalWarning = "none";
-    const diags = toDiagnostics(result.errors, config.ruleSeverities, content);
+    const diags = toDiagnostics(
+      result.errors,
+      config.ruleSeverities,
+      content,
+      ENGINES[config.engine],
+    );
     this.diagnostics.set(document.uri, diags);
     this.updateStatusBarAfterLint(document, config, hadGlobalWarning);
 
@@ -401,6 +468,7 @@ export class ActionlintLinter implements vscode.Disposable {
     const config = getConfig();
 
     if (!config.enable) {
+      this.docs.get(document.uri.toString())?.task.cancel();
       this.diagnostics.delete(document.uri);
       if (this.isActiveDocument(document)) {
         this.statusBar.hide();
@@ -436,7 +504,8 @@ export class ActionlintLinter implements vscode.Disposable {
       if (this.isActiveDocument(document)) {
         this.statusBar.running(
           config.executable,
-          this.getWorkspaceConfigStatus(),
+          this.getWorkspaceConfigStatus(config),
+          ENGINES[config.engine],
         );
       }
       this.logger.debug(`Linting ${filePath}`);

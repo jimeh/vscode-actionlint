@@ -1,12 +1,15 @@
 import * as assert from "assert";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import {
-  kindSeverityMap,
   parsePyflakesPosition,
   parseShellcheckPosition,
   resolveScriptRange,
   toDiagnostics,
 } from "../diagnostics";
+import { ENGINES, kindSeverityMap } from "../engines";
+import type { ActionlintError } from "../types";
 import { at, makeError } from "./helpers";
 
 suite("toDiagnostics", () => {
@@ -955,5 +958,186 @@ suite("resolveScriptRange", () => {
     const l = lines("      - run:");
     const r = resolveScriptRange(0, { line: 1, col: 1 }, l);
     assert.strictEqual(r, undefined);
+  });
+});
+
+suite("toDiagnostics — arbitre", () => {
+  const { Error, Warning, Information, Hint } = vscode.DiagnosticSeverity;
+
+  function arbitreDiagnostics(
+    findings: ActionlintError[],
+    overrides: Record<string, string> = {},
+    text?: string,
+  ): vscode.Diagnostic[] {
+    return toDiagnostics(findings, overrides, text, ENGINES.arbitre);
+  }
+
+  /** Source text covered by a diagnostic. */
+  function covered(text: string, diagnostic: vscode.Diagnostic): string {
+    const { start, end } = diagnostic.range;
+    assert.strictEqual(start.line, end.line);
+    const line = text.split("\n")[start.line] ?? "";
+    assert.ok(end.character <= line.length, "Range should be inside the line");
+    return line.slice(start.character, end.character);
+  }
+
+  // Recorded from the real binary, see fixtures/arbitre/README.md.
+  suite("recorded output", () => {
+    const dir = path.join(
+      __dirname,
+      "..",
+      "..",
+      "src",
+      "test",
+      "fixtures",
+      "arbitre",
+    );
+    const lf = fs
+      .readFileSync(path.join(dir, "workflow.yml"), "utf8")
+      .replaceAll("\r\n", "\n");
+    const findings = JSON.parse(
+      fs.readFileSync(path.join(dir, "findings.json"), "utf8"),
+    ) as ActionlintError[];
+
+    for (const [name, text] of [
+      ["LF", lf],
+      ["CRLF", lf.replaceAll("\n", "\r\n")],
+    ] as const) {
+      test(`highlights the reported source (${name})`, () => {
+        const diags = arbitreDiagnostics(findings, {}, text);
+        assert.deepStrictEqual(
+          diags.map((d) => covered(text, d)),
+          [
+            "$EMOJI",
+            "$ESCAPED",
+            "$BLOCK",
+            // The pyflakes remap has no end, so it covers the line.
+            "import sys",
+            "missing)",
+            "actions/checkout@v4",
+          ],
+        );
+      });
+    }
+
+    test("sets source, severity, code and message", () => {
+      const diags = arbitreDiagnostics(findings, {}, lf);
+      const summary = diags.map((d) => {
+        const code = d.code as { value: string; target: vscode.Uri };
+        return [d.source, d.severity, code.value, code.target.toString()];
+      });
+      const docs = "https://arbitre.jdx.dev/rules";
+      const shellcheck = [
+        "arbitre",
+        Information,
+        "shellcheck:SC2086",
+        `${docs}#shellcheck`,
+      ];
+      const pyflakes = ["arbitre", Error, "pyflakes", `${docs}#pyflakes`];
+      assert.deepStrictEqual(summary, [
+        shellcheck,
+        shellcheck,
+        shellcheck,
+        pyflakes,
+        pyflakes,
+        ["arbitre", Warning, "unpinned-uses", `${docs}#unpinned-uses`],
+      ]);
+      assert.strictEqual(
+        at(diags, 0).message,
+        "Double quote to prevent globbing and word splitting",
+      );
+      assert.strictEqual(at(diags, 4).message, "undefined name 'missing'");
+    });
+  });
+
+  test("maps levels, treating an unknown one as Error", () => {
+    const diags = arbitreDiagnostics(
+      ["error", "warn", "info", "fatal", undefined].map((severity) =>
+        makeError({ severity, kind: "events" }),
+      ),
+    );
+    assert.deepStrictEqual(
+      diags.map((d) => d.severity),
+      [Error, Warning, Information, Error, Error],
+    );
+  });
+
+  test("shellcheck takes the less severe of rule and SC level", () => {
+    const levels = [
+      ["error", "SC1:error:1:1: m", Error],
+      ["error", "SC1:style:1:1: m", Hint],
+      ["warn", "SC1:error:1:1: m", Warning],
+      ["info", "SC1:warning:1:1: m", Information],
+      ["warn", "no level in this message", Warning],
+    ] as const;
+    const diags = arbitreDiagnostics(
+      levels.map(([severity, message]) =>
+        makeError({ kind: "shellcheck", id: "shellcheck", severity, message }),
+      ),
+    );
+    assert.deepStrictEqual(
+      diags.map((d) => d.severity),
+      levels.map(([, , expected]) => expected),
+    );
+  });
+
+  test("ruleSeverities prefers id over kind over the engine's level", () => {
+    const finding = makeError({
+      id: "unpinned-uses",
+      kind: "action",
+      severity: "error",
+    });
+    const severityWith = (overrides: Record<string, string>) =>
+      at(arbitreDiagnostics([finding], overrides), 0).severity;
+
+    assert.strictEqual(
+      severityWith({ action: "warning", "unpinned-uses": "hint" }),
+      Hint,
+    );
+    assert.strictEqual(severityWith({ action: "warning" }), Warning);
+    // An invalid value falls through to the next key.
+    assert.strictEqual(
+      severityWith({ action: "warning", "unpinned-uses": "loud" }),
+      Warning,
+    );
+    assert.strictEqual(severityWith({ "unpinned-uses": "loud" }), Error);
+  });
+
+  test("links only http and https documentation", () => {
+    const codeFor = (doc_url?: string) =>
+      at(arbitreDiagnostics([makeError({ id: "my-rule", doc_url })]), 0).code;
+
+    assert.strictEqual(codeFor(), "my-rule");
+    assert.strictEqual(codeFor("command:workbench.action.quit"), "my-rule");
+    assert.strictEqual(codeFor("file:///etc/passwd"), "my-rule");
+    assert.strictEqual(codeFor("not a url"), "my-rule");
+    const linked = codeFor("http://example.com/rules") as {
+      value: string;
+      target: vscode.Uri;
+    };
+    assert.strictEqual(linked.value, "my-rule");
+    assert.strictEqual(linked.target.toString(), "http://example.com/rules");
+  });
+
+  test("pyflakes falls back to the converted engine range", () => {
+    // Flow style puts the script on another line than the key, which
+    // the remap cannot follow.
+    const text = '      - { name: "🚀🚀", run:\n          "import sys" }';
+    const diags = arbitreDiagnostics(
+      [
+        makeError({
+          kind: "pyflakes",
+          message:
+            "pyflakes reported issue in this script: " +
+            "1:1: 'sys' imported but unused",
+          line: 1,
+          column: 23,
+          end_column: 26,
+        }),
+      ],
+      {},
+      text,
+    );
+    assert.strictEqual(covered(text, at(diags, 0)), "run:");
   });
 });

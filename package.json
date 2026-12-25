@@ -1,7 +1,7 @@
 {
   "name": "actionlint",
   "displayName": "actionlint for VS Code",
-  "description": "Lint GitHub Actions workflow files using actionlint",
+  "description": "Lint GitHub Actions workflow files using actionlint or arbitre",
   "version": "0.1.3",
   "publisher": "jimeh",
   "author": {
@@ -27,6 +27,7 @@
   "keywords": [
     "github actions",
     "actionlint",
+    "arbitre",
     "lint",
     "workflow",
     "yaml",
@@ -39,7 +40,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "executable path overrides and additionalArgs are skipped in untrusted workspaces"
+      "description": "engine and executable path overrides and additionalArgs are skipped in untrusted workspaces"
     },
     "virtualWorkspaces": false
   },
@@ -76,27 +77,49 @@
           "order": 1,
           "type": "boolean",
           "default": true,
-          "description": "Enable or disable actionlint linting."
+          "description": "Enable or disable linting."
+        },
+        "actionlint.engine": {
+          "order": 2,
+          "type": "string",
+          "enum": [
+            "actionlint",
+            "arbitre"
+          ],
+          "markdownEnumDescriptions": [
+            "Lint with [actionlint](https://github.com/rhysd/actionlint), using `#actionlint.executable#`.",
+            "Lint with [arbitre](https://arbitre.jdx.dev), using `#actionlint.arbitreExecutable#`."
+          ],
+          "default": "actionlint",
+          "restricted": true,
+          "description": "Linter to run on workflow files. It must be installed separately."
         },
         "actionlint.executable": {
-          "order": 2,
+          "order": 3,
           "type": "string",
           "default": "actionlint",
           "restricted": true,
-          "description": "Path to the actionlint binary."
+          "markdownDescription": "Path to the actionlint binary. Only used when `#actionlint.engine#` is `actionlint`."
+        },
+        "actionlint.arbitreExecutable": {
+          "order": 4,
+          "type": "string",
+          "default": "arbitre",
+          "restricted": true,
+          "markdownDescription": "Path to the arbitre binary. Only used when `#actionlint.engine#` is `arbitre`."
         },
         "actionlint.runTrigger": {
-          "order": 3,
+          "order": 5,
           "type": "string",
           "enum": [
             "onSave",
             "onType"
           ],
           "default": "onType",
-          "description": "When to run actionlint: on file save or on typing (with debounce)."
+          "description": "When to run the linter: on file save or on typing (with debounce)."
         },
         "actionlint.debounceDelay": {
-          "order": 4,
+          "order": 6,
           "type": "number",
           "default": 300,
           "minimum": 50,
@@ -104,40 +127,40 @@
           "description": "Debounce delay in milliseconds for onType trigger mode."
         },
         "actionlint.ignoreErrors": {
-          "order": 5,
+          "order": 7,
           "type": "array",
           "items": {
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "Regex patterns to ignore matching errors. Each entry maps to an actionlint `-ignore` flag. Patterns use [Go RE2 syntax](https://pkg.go.dev/regexp/syntax). Invalid patterns will cause actionlint to report an error."
+          "markdownDescription": "Regex patterns to ignore matching errors. Each entry maps to an ignore flag of the selected engine. Patterns use [RE2 syntax](https://github.com/google/re2/wiki/Syntax), and arbitre also accepts a rule ID. Invalid patterns will cause the engine to report an error."
         },
         "actionlint.shellcheckExecutable": {
-          "order": 6,
+          "order": 8,
           "type": "string",
           "default": "",
           "restricted": true,
-          "markdownDescription": "Path to `shellcheck` binary for checking shell scripts in `run:` steps. Leave empty to let actionlint auto-detect."
+          "markdownDescription": "Path to `shellcheck` binary for checking shell scripts in `run:` steps. Leave empty to let the engine auto-detect."
         },
         "actionlint.pyflakesExecutable": {
-          "order": 7,
+          "order": 9,
           "type": "string",
           "default": "",
           "restricted": true,
-          "markdownDescription": "Path to `pyflakes` binary for checking Python scripts in `run:` steps. Leave empty to let actionlint auto-detect."
+          "markdownDescription": "Path to `pyflakes` binary for checking Python scripts in `run:` steps. Leave empty to let the engine auto-detect."
         },
         "actionlint.additionalArgs": {
-          "order": 8,
+          "order": 10,
           "type": "array",
           "restricted": true,
           "items": {
             "type": "string"
           },
           "default": [],
-          "description": "Additional arguments to pass to actionlint."
+          "description": "Additional arguments to pass to the selected engine, in its own syntax."
         },
         "actionlint.logLevel": {
-          "order": 9,
+          "order": 11,
           "type": "string",
           "enum": [
             "off",
@@ -148,7 +171,7 @@
           "description": "Output channel logging verbosity."
         },
         "actionlint.ruleSeverities": {
-          "order": 10,
+          "order": 12,
           "type": "object",
           "additionalProperties": {
             "type": "string",
@@ -160,7 +183,7 @@
             ]
           },
           "default": {},
-          "markdownDescription": "Override diagnostic severity for specific actionlint rule kinds. Keys are rule kind strings (e.g. `syntax-check`, `expression`, `credentials`). Values: `error`, `warning`, `information`, or `hint`."
+          "markdownDescription": "Override diagnostic severity for specific rules. Keys are rule kinds (e.g. `syntax-check`, `expression`, `credentials`) or, with arbitre, rule IDs (e.g. `unpinned-uses`), which take precedence. Values: `error`, `warning`, `information`, or `hint`."
         }
       }
     }

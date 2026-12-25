@@ -3,10 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { getConfig } from "./config";
+import { ENGINES } from "./engines";
 import { ActionlintLinter } from "./linter";
 import { Logger } from "./logger";
 import { StatusBar } from "./status-bar";
-import { findConfigFile } from "./utils";
+import { findConfigFile, withoutLinks } from "./utils";
 
 export function activate(context: vscode.ExtensionContext): void {
   const logger = new Logger();
@@ -38,9 +39,12 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 /**
- * Run `actionlint -init-config` in a workspace folder to create
- * `.github/actionlint.yaml`. Opens the file after creation, or
- * opens the existing file if one is already present.
+ * Run the selected engine's init command in a workspace folder to
+ * create its config file in `.github/`. Opens the file after creation,
+ * or opens the existing file if one is already present.
+ *
+ * The engine writes to the root of the Git repository. When that is
+ * above the workspace folder, shows where the file was created instead.
  *
  * @param logger    Extension logger instance.
  * @param folderUri Optional folder URI string (from tooltip command
@@ -48,9 +52,14 @@ export function activate(context: vscode.ExtensionContext): void {
  *                  skipped.
  */
 async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
+  const config = getConfig();
+  const engine = ENGINES[config.engine];
+
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) {
-    vscode.window.showWarningMessage("actionlint: No workspace folder open.");
+    vscode.window.showWarningMessage(
+      `${engine.name}: No workspace folder open.`,
+    );
     return;
   }
 
@@ -63,7 +72,7 @@ async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
       folders.length === 1
         ? folders[0]
         : await vscode.window.showWorkspaceFolderPick({
-            placeHolder: "Select workspace folder for actionlint config",
+            placeHolder: `Select workspace folder for ${engine.name} config`,
           });
   }
   if (!folder) {
@@ -72,14 +81,14 @@ async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
 
   const ghDir = path.join(folder.uri.fsPath, ".github");
 
-  const existing = findConfigFile(folder.uri.fsPath);
+  const existing = findConfigFile(folder.uri.fsPath, engine.configFileNames);
   if (existing) {
     const doc = await vscode.workspace.openTextDocument(existing.filePath);
     await vscode.window.showTextDocument(doc);
     return;
   }
 
-  // Ensure .github/workflows/ exists — actionlint requires
+  // Ensure .github/workflows/ exists — the engine requires
   // it to recognize a repo as using GitHub Actions.
   try {
     fs.mkdirSync(path.join(ghDir, "workflows"), {
@@ -89,40 +98,48 @@ async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
     const msg = error instanceof Error ? error.message : String(error);
     logger.error(`Failed to create .github/workflows/: ${msg}`);
     vscode.window.showErrorMessage(
-      `actionlint: Failed to create .github/workflows/. ` + msg,
+      `${engine.name}: Failed to create .github/workflows/. ` + msg,
     );
     return;
   }
 
-  const config = getConfig();
-
+  let output: string;
   try {
-    await new Promise<void>((resolve, reject) => {
+    output = await new Promise<string>((resolve, reject) => {
       execFile(
         config.executable,
-        ["-init-config"],
+        engine.initArgs,
         { cwd: folder.uri.fsPath, timeout: 10_000 },
-        (error) => {
+        (error, stdout) => {
           if (error) {
             reject(error);
           } else {
-            resolve();
+            resolve(stdout.trim());
           }
         },
       );
     });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    logger.error(`Failed to run actionlint -init-config: ${msg}`);
+    logger.error(
+      `Failed to run ${engine.name} ${engine.initArgs.join(" ")}: ${msg}`,
+    );
     vscode.window.showErrorMessage(
-      `actionlint: Failed to initialize config. ${msg}`,
+      withoutLinks(`${engine.name}: Failed to initialize config. ${msg}`),
     );
     return;
   }
 
-  const created = findConfigFile(folder.uri.fsPath);
+  const created = findConfigFile(folder.uri.fsPath, engine.configFileNames);
   if (created) {
     const doc = await vscode.workspace.openTextDocument(created.filePath);
     await vscode.window.showTextDocument(doc);
+  } else {
+    vscode.window.showInformationMessage(
+      withoutLinks(
+        `${engine.name}: ` +
+          (output || "Config file created outside the workspace folder."),
+      ),
+    );
   }
 }

@@ -1,8 +1,9 @@
 # AGENTS.md
 
 VS Code extension that lints GitHub Actions workflow files by spawning the
-[actionlint](https://github.com/rhysd/actionlint) binary with stdin/JSON
-output. No runtime dependencies.
+[actionlint](https://github.com/rhysd/actionlint) or
+[arbitre](https://arbitre.jdx.dev) binary with stdin/JSON output. No runtime
+dependencies.
 
 ## Commands
 
@@ -54,6 +55,8 @@ operation IDs. Grep for `operationIds`, `abortControllers` in the linter.
 
 **Key patterns to grep**:
 
+- `ENGINES` — everything that differs between actionlint and arbitre: args,
+  config file names, install URL, severity, diagnostic code, column units
 - `ActionlintLinter` — orchestrator, event listeners, per-document state
 - `runActionlint` — child_process exec, stdin piping, JSON parsing
 - `toDiagnostics` — coordinate conversion (end_column: 1-based inclusive →
@@ -61,8 +64,12 @@ operation IDs. Grep for `operationIds`, `abortControllers` in the linter.
   `kindSeverityMap` (rule kind → DiagnosticSeverity) with user overrides
   from `actionlint.ruleSeverities` setting. Shellcheck and pyflakes errors
   are resolved to script-body positions via `resolveScriptRange` (parses
-  linter message for line:col, maps through YAML block/inline scalar layout)
-- `getConfig` — reads `workspace.getConfiguration("actionlint")`
+  linter message for line:col, maps through YAML block/inline scalar layout).
+  arbitre already resolves shellcheck positions, so only its pyflakes findings
+  go through `resolveScriptRange`; its columns count Unicode code points and
+  are converted to UTF-16
+- `getConfig` — reads `workspace.getConfiguration("actionlint")`;
+  `executable` is the selected engine's executable
 - `isWorkflowFile` — path matching for `.github/workflows/*.{yml,yaml}`
 
 ## CI/CD
@@ -86,7 +93,15 @@ for expected state instead of fixed `sleep()` delays. This avoids flaky
 tests caused by non-deterministic VS Code event timing (e.g.
 `onDidChangeActiveTextEditor` after `showTextDocument`).
 
+Config file changes re-lint open documents. A test that changes files in
+`.github/` must `await settleFileEvents()` in its teardown, or the late events
+trigger lints in the next test.
+
 ## Gotchas
+
+- Error text from arbitre can quote workspace files. Show it with `appendText`
+  in tooltips and `withoutLinks` in notifications, because both render
+  `[label](command:id)` as a clickable command.
 
 - `actionlint -init-config` creates the config at the git root, not the CWD.
   Tests that need this command to target the fixture directory must run
