@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { ENGINES, type Engine } from "./engines";
 
 /** Per-folder config file status for multi-root workspaces. */
 export interface WorkspaceConfigStatus {
@@ -6,12 +7,20 @@ export interface WorkspaceConfigStatus {
   name: string;
   /** Folder URI string (passed to initConfig command). */
   folderUri: string;
-  /** Whether the folder has a `.github/actionlint.{yaml,yml}` file. */
+  /** Whether the folder has a config file the engine reads. */
   hasConfig: boolean;
   /** Basename of the config file when present (e.g. `"actionlint.yml"`). */
   configFile?: string;
   /** Full file URI string for opening the config file. */
   configUri?: string;
+}
+
+/**
+ * Append text that can quote workspace files. `appendText` escapes
+ * `[label](command:id)` but not `<command:id>`, which is a link too.
+ */
+function appendUntrustedText(md: vscode.MarkdownString, text: string): void {
+  md.appendText(text.replaceAll("<", "&lt;"));
 }
 
 /** Observable status bar states for testing. */
@@ -20,16 +29,18 @@ export type StatusBarState =
   | "running"
   | "notInstalled"
   | "unexpectedOutput"
+  | "failed"
   | "hidden";
 
 /**
- * Manages a status bar item that shows actionlint state.
+ * Manages a status bar item that shows the state of the selected engine.
  *
- * States:
- * - idle:              $(check) actionlint
- * - running:           $(sync~spin) actionlint
- * - not installed:     $(warning) actionlint
- * - unexpected output: $(warning) actionlint
+ * States, followed by the engine name:
+ * - idle:              $(check)
+ * - running:           $(sync~spin)
+ * - not installed:     $(warning)
+ * - unexpected output: $(warning)
+ * - failed:            $(warning)
  */
 export class StatusBar implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
@@ -51,10 +62,15 @@ export class StatusBar implements vscode.Disposable {
   }
 
   /** Show idle state (no errors, not running). */
-  idle(executable?: string, configStatus?: WorkspaceConfigStatus[]): void {
+  idle(
+    executable?: string,
+    configStatus?: WorkspaceConfigStatus[],
+    engine: Engine = ENGINES.actionlint,
+  ): void {
     this._state = "idle";
-    this.item.text = "$(check) actionlint";
+    this.item.text = `$(check) ${engine.name}`;
     this.item.tooltip = this.buildTooltip(
+      engine,
       "No issues",
       executable,
       configStatus,
@@ -63,11 +79,16 @@ export class StatusBar implements vscode.Disposable {
     this.item.show();
   }
 
-  /** Show spinner while actionlint is running. */
-  running(executable?: string, configStatus?: WorkspaceConfigStatus[]): void {
+  /** Show spinner while the engine is running. */
+  running(
+    executable?: string,
+    configStatus?: WorkspaceConfigStatus[],
+    engine: Engine = ENGINES.actionlint,
+  ): void {
     this._state = "running";
-    this.item.text = "$(sync~spin) actionlint";
+    this.item.text = `$(sync~spin) ${engine.name}`;
     this.item.tooltip = this.buildTooltip(
+      engine,
       "Running...",
       executable,
       configStatus,
@@ -76,36 +97,61 @@ export class StatusBar implements vscode.Disposable {
     this.item.show();
   }
 
-  /** Show warning that actionlint is not installed. */
+  /** Show warning that the engine is not installed. */
   notInstalled(
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
+    engine: Engine = ENGINES.actionlint,
   ): void {
     this.setWarningState(
+      engine,
       "notInstalled",
       "Binary not found",
-      "[Install actionlint]" +
-        "(https://github.com/rhysd/actionlint" +
-        "/blob/main/docs/install.md)" +
-        " or update `actionlint.executable`" +
-        " in settings.",
+      (md) =>
+        md.appendMarkdown(
+          `[Install ${engine.name}](${engine.installUrl})` +
+            ` or update \`actionlint.${engine.executableSetting}\`` +
+            " in settings.",
+        ),
       executable,
       configStatus,
     );
   }
 
-  /** Show warning that actionlint produced unexpected output. */
+  /** Show warning that the engine produced unexpected output. */
   unexpectedOutput(
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
+    engine: Engine = ENGINES.actionlint,
   ): void {
     this.setWarningState(
+      engine,
       "unexpectedOutput",
       "Unexpected output",
-      "The executable exited with errors but produced " +
-        "no lint output. This may indicate it is a shim " +
-        "that failed to run actionlint.\n\n" +
-        'Set `actionlint.logLevel` to `"debug"` for details.',
+      (md) =>
+        md.appendMarkdown(
+          "The executable exited with errors but produced " +
+            "no lint output. This may indicate it is a shim " +
+            `that failed to run ${engine.name}.\n\n` +
+            'Set `actionlint.logLevel` to `"debug"` for details.',
+        ),
+      executable,
+      configStatus,
+    );
+  }
+
+  /** Show warning that the engine failed to lint a document. */
+  failed(
+    message: string,
+    executable?: string,
+    configStatus?: WorkspaceConfigStatus[],
+    engine: Engine = ENGINES.actionlint,
+  ): void {
+    this.setWarningState(
+      engine,
+      "failed",
+      "Failed to run",
+      (md) => appendUntrustedText(md, message),
       executable,
       configStatus,
     );
@@ -123,17 +169,19 @@ export class StatusBar implements vscode.Disposable {
 
   /** Shared implementation for warning states. */
   private setWarningState(
-    state: "notInstalled" | "unexpectedOutput",
+    engine: Engine,
+    state: "notInstalled" | "unexpectedOutput" | "failed",
     title: string,
-    body: string,
+    appendBody: (md: vscode.MarkdownString) => void,
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
   ): void {
     this._state = state;
-    this.item.text = "$(warning) actionlint";
+    this.item.text = `$(warning) ${engine.name}`;
     this.item.tooltip = this.buildWarningTooltip(
+      engine,
       title,
-      body,
+      appendBody,
       executable,
       configStatus,
     );
@@ -148,15 +196,16 @@ export class StatusBar implements vscode.Disposable {
    * and optional binary path.
    */
   private buildTooltip(
+    engine: Engine,
     status: string,
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
   ): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
-    md.appendMarkdown("**actionlint** - ");
+    md.appendMarkdown(`**${engine.name}** - `);
     md.appendText(status);
     md.appendMarkdown("\n\nBinary: `");
-    md.appendText(executable || "actionlint");
+    md.appendText(executable || engine.name);
     md.appendMarkdown("`");
     this.appendConfigSection(md, configStatus);
     return md;
@@ -164,23 +213,24 @@ export class StatusBar implements vscode.Disposable {
 
   /**
    * Build a MarkdownString tooltip for warning states
-   * (notInstalled, unexpectedOutput).
+   * (notInstalled, unexpectedOutput, failed).
    */
   private buildWarningTooltip(
+    engine: Engine,
     title: string,
-    body: string,
+    appendBody: (md: vscode.MarkdownString) => void,
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
   ): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
-    md.appendMarkdown("**actionlint** - ");
+    md.appendMarkdown(`**${engine.name}** - `);
     md.appendText(title);
     md.appendMarkdown("\n\nConfigured: `");
-    md.appendText(executable || "actionlint");
+    md.appendText(executable || engine.name);
     md.appendMarkdown("`");
     this.appendConfigSection(md, configStatus);
     md.appendMarkdown("\n\n");
-    md.appendMarkdown(body);
+    appendBody(md);
     return md;
   }
 
@@ -221,7 +271,7 @@ export class StatusBar implements vscode.Disposable {
     md.appendMarkdown("\n\nConfig:");
     for (const entry of configStatus) {
       md.appendMarkdown("\n- **");
-      md.appendText(entry.name);
+      appendUntrustedText(md, entry.name);
       md.appendMarkdown("**: ");
       if (entry.hasConfig) {
         this.appendConfigFileLink(md, entry);

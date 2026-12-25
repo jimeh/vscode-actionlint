@@ -1,5 +1,6 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
+import { ENGINES } from "../engines";
 import { StatusBar } from "../status-bar";
 
 suite("StatusBar", () => {
@@ -215,6 +216,69 @@ suite("StatusBar", () => {
       tooltip.value.includes("command:vscode.open"),
       "The one command link should be vscode.open",
     );
+  });
+
+  test("names the engine in text and tooltip", () => {
+    const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
+    const { arbitre } = ENGINES;
+    const show = [
+      () => statusBar.idle(undefined, undefined, arbitre),
+      () => statusBar.running(undefined, undefined, arbitre),
+      () => statusBar.notInstalled(undefined, undefined, arbitre),
+      () => statusBar.unexpectedOutput(undefined, undefined, arbitre),
+      () => statusBar.failed("boom", undefined, undefined, arbitre),
+    ];
+    for (const setState of show) {
+      setState();
+      const { value } = item.tooltip as vscode.MarkdownString;
+      assert.match(item.text, / arbitre$/, statusBar.state);
+      assert.ok(value.startsWith("**arbitre** - "), statusBar.state);
+      assert.ok(value.includes("`arbitre`"), "Should default the binary name");
+    }
+  });
+
+  test("notInstalled links to the engine's install page and setting", () => {
+    statusBar.notInstalled("arbitre", undefined, ENGINES.arbitre);
+    const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
+    const { value } = item.tooltip as vscode.MarkdownString;
+    assert.ok(
+      value.includes("[Install arbitre](https://arbitre.jdx.dev/install)"),
+    );
+    assert.ok(value.includes("`actionlint.arbitreExecutable`"));
+  });
+
+  test("failed shows the error as text, not markdown", () => {
+    statusBar.failed("unknown key [x](command:actionlint.initConfig)", "arb", [
+      {
+        name: "my-project",
+        folderUri: "file:///home/user/my-project",
+        hasConfig: false,
+      },
+    ]);
+    assert.strictEqual(statusBar.state, "failed");
+    const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
+    const tooltip = item.tooltip as vscode.MarkdownString;
+
+    assert.ok(tooltip.value.includes("unknown"));
+    // Only the extension's own link may run a command.
+    assert.strictEqual(tooltip.value.match(/(?<!\\)\]\(command:/g)?.length, 1);
+    assert.deepStrictEqual(tooltip.isTrusted, {
+      enabledCommands: ["actionlint.initConfig"],
+    });
+  });
+
+  test("text from the workspace cannot form an autolink", () => {
+    const link = "<command:vscode.open?%5B%22https://example.com%22%5D#x>";
+    const folder = {
+      name: link,
+      folderUri: "file:///home/user/my-project",
+      hasConfig: false,
+    };
+    statusBar.failed(`unknown key ${link}`, "arb", [folder, folder]);
+    const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
+    const { value } = item.tooltip as vscode.MarkdownString;
+    assert.strictEqual(value.match(/&lt;command:/g)?.length, 3);
+    assert.ok(!value.includes("<"));
   });
 
   test("dispose does not throw", () => {

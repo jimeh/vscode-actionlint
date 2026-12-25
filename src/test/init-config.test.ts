@@ -1,10 +1,17 @@
 import * as assert from "assert";
 import { execFileSync, execSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { getConfig } from "../config";
-import { sleep, waitFor } from "./helpers";
+import {
+  captureNotifications,
+  settleFileEvents,
+  sleep,
+  waitFor,
+  writeFakeExecutable,
+} from "./helpers";
 
 const fixturesDir = path.join(__dirname, "..", "..", "src", "test", "fixtures");
 const ghDir = path.join(fixturesDir, ".github");
@@ -120,7 +127,7 @@ suite("initConfig — creates config", () => {
     initFixtureGitRepo();
   });
 
-  teardown(() => {
+  teardown(async () => {
     cleanupFixtureGitRepo();
     if (fs.existsSync(configPath)) {
       fs.unlinkSync(configPath);
@@ -128,6 +135,7 @@ suite("initConfig — creates config", () => {
     if (fs.existsSync(configBak)) {
       fs.renameSync(configBak, configPath);
     }
+    await settleFileEvents();
   });
 
   test("creates config when none exists", async function () {
@@ -169,7 +177,7 @@ suite("initConfig — creates workflows dir", () => {
     initFixtureGitRepo();
   });
 
-  teardown(() => {
+  teardown(async () => {
     cleanupFixtureGitRepo();
     if (fs.existsSync(configPath)) {
       fs.unlinkSync(configPath);
@@ -189,6 +197,7 @@ suite("initConfig — creates workflows dir", () => {
     if (fs.existsSync(configBak)) {
       fs.renameSync(configBak, configPath);
     }
+    await settleFileEvents();
   });
 
   test("creates .github/workflows/ if missing", async function () {
@@ -235,6 +244,7 @@ suite("initConfig — error on bad executable", () => {
     if (fs.existsSync(configBak)) {
       fs.renameSync(configBak, configPath);
     }
+    await settleFileEvents();
   });
 
   test("does not create config with bad executable", async () => {
@@ -253,6 +263,122 @@ suite("initConfig — error on bad executable", () => {
     assert.ok(
       !fs.existsSync(configPath),
       "Config should NOT be created with bad executable",
+    );
+  });
+});
+
+suite("initConfig — arbitre", () => {
+  const configSection = vscode.workspace.getConfiguration("actionlint");
+  const arbitreConfig = path.join(ghDir, "arbitre.yaml");
+  let notifications: ReturnType<typeof captureNotifications>;
+  let tmpDir: string;
+
+  /** Select a fake arbitre that records its arguments. */
+  async function useFakeArbitre(body: string): Promise<string> {
+    const executable = writeFakeExecutable(
+      tmpDir,
+      `echo "$@" >> "$0.args"\n${body}`,
+    );
+    await configSection.update(
+      "engine",
+      "arbitre",
+      vscode.ConfigurationTarget.Global,
+    );
+    await configSection.update(
+      "arbitreExecutable",
+      executable,
+      vscode.ConfigurationTarget.Global,
+    );
+    return `${executable}.args`;
+  }
+
+  setup(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "actionlint-test-"));
+    notifications = captureNotifications();
+  });
+
+  teardown(async () => {
+    notifications.restore();
+    for (const key of ["engine", "arbitreExecutable"]) {
+      await configSection.update(
+        key,
+        undefined,
+        vscode.ConfigurationTarget.Global,
+      );
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(arbitreConfig, { force: true });
+    if (fs.existsSync(configBak)) {
+      fs.renameSync(configBak, configPath);
+    }
+    await settleFileEvents();
+  });
+
+  test("opens an existing actionlint.yaml without running init", async () => {
+    const argsFile = await useFakeArbitre("exit 1");
+    await vscode.commands.executeCommand(
+      "actionlint.initConfig",
+      getFixtureFolderUri(),
+    );
+    await waitForEditor(path.join(".github", "actionlint.yaml"));
+    // Linting also runs the fake, but never with this argument.
+    const args = fs.existsSync(argsFile)
+      ? fs.readFileSync(argsFile, "utf8")
+      : "";
+    assert.ok(!args.includes("--init-config"));
+  });
+
+  test("runs arbitre's init and opens the file it creates", async () => {
+    fs.renameSync(configPath, configBak);
+    await useFakeArbitre(
+      '[ "$1" = --init-config ] && echo "rules: {}" > .github/arbitre.yaml',
+    );
+    await vscode.commands.executeCommand(
+      "actionlint.initConfig",
+      getFixtureFolderUri(),
+    );
+    await waitForEditor(path.join(".github", "arbitre.yaml"));
+  });
+
+  test("shows where a file above the workspace folder was created", async () => {
+    fs.renameSync(configPath, configBak);
+    const above = path.join(tmpDir, "arbitre.yaml");
+    await useFakeArbitre(
+      `[ "$1" = --init-config ] || exit 0\n` +
+        `echo "rules: {}" > "${above}"\n` +
+        `echo 'Config file was generated at "${above}"'`,
+    );
+    await vscode.commands.executeCommand(
+      "actionlint.initConfig",
+      getFixtureFolderUri(),
+    );
+    assert.ok(
+      notifications.messages.includes(
+        `arbitre: Config file was generated at "${above}"`,
+      ),
+      `Got: ${JSON.stringify(notifications.messages)}`,
+    );
+    assert.ok(!fs.existsSync(arbitreConfig));
+    assert.ok(
+      vscode.workspace.textDocuments.every((d) => d.uri.fsPath !== above),
+      "Should not open files outside the workspace folder",
+    );
+  });
+
+  test("reports arbitre's own error when init fails", async () => {
+    fs.renameSync(configPath, configBak);
+    await useFakeArbitre("echo 'no repository here' >&2\nexit 3");
+    await vscode.commands.executeCommand(
+      "actionlint.initConfig",
+      getFixtureFolderUri(),
+    );
+    assert.ok(
+      notifications.messages.some(
+        (m) =>
+          m.startsWith("arbitre: Failed to initialize config.") &&
+          m.includes("no repository here"),
+      ),
+      `Got: ${JSON.stringify(notifications.messages)}`,
     );
   });
 });
