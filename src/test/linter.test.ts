@@ -997,6 +997,7 @@ suite("ActionlintLinter — notInstalled persistence", () => {
     linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
+    await activate(doc);
 
     await linter.lintDocument(doc);
     assert.strictEqual(
@@ -1096,6 +1097,7 @@ suite("ActionlintLinter — unexpected output warning", () => {
     linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
+    await activate(doc);
 
     // First lint: warning.
     await linter.lintDocument(doc);
@@ -1139,6 +1141,7 @@ suite("ActionlintLinter — unexpected output warning", () => {
     linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
+    await activate(doc);
 
     // First lint: not installed.
     await linter.lintDocument(doc);
