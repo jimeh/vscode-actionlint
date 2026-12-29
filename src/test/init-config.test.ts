@@ -361,7 +361,7 @@ suite("initConfig — arbitre", () => {
       '[ "$1" != -init-config ] || { echo "init failed" >&2; exit 3; }',
     );
     const originalPath = process.env.PATH;
-    process.env.PATH = [tmpDir, "/usr/bin", "/bin"].join(path.delimiter);
+    process.env.PATH = tmpDir;
     const init = () =>
       vscode.commands.executeCommand(
         "actionlint.initConfig",
@@ -411,7 +411,7 @@ suite("initConfig — arbitre", () => {
       write(
         "arbitre",
         // Reading stdin would hang if it stayed open.
-        "cat >/dev/null\n" +
+        "/bin/cat >/dev/null\n" +
           '[ "$1" != --init-config ] || ' +
           'echo "rules: {}" > .github/arbitre.yaml',
       );

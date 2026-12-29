@@ -36,6 +36,10 @@ type LintFailure = {
   kind: "notInstalled" | "unexpectedOutput" | "failed";
   message: string;
   cwd: string;
+  /** Whether the engine did not run, as opposed to failing to lint. */
+  brokenEngine: boolean;
+  /** Same for failures that are the same news to the user. */
+  key: string;
 };
 
 /** Per-document state: lint task, debounce function and failure. */
@@ -60,7 +64,11 @@ type Run = {
 
 /** Whether the engine did not run, as opposed to failing to lint. */
 function isBinaryProblem(result: RunResult): boolean {
-  return result.failure === "notInstalled" || result.brokenBinary === true;
+  return (
+    result.failure === "notInstalled" ||
+    result.brokenBinary === true ||
+    result.warning !== undefined
+  );
 }
 
 /** Basenames of the config files that any engine reads. */
@@ -119,11 +127,12 @@ export class ActionlintLinter implements vscode.Disposable {
   private _configStatusCache?: WorkspaceConfigStatus[];
 
   /**
-   * Failures the user was notified of, by working directory. Kept while a
-   * document has them, and otherwise until the directory's next successful
-   * lint or different failure.
+   * Keys of the failures the user was notified of, by working directory.
+   * Kept while a document has them, and otherwise until the directory's next
+   * successful lint or different failure. A directory that was never linted
+   * has no entry.
    */
-  private notified = new Map<string, Map<string, string>>();
+  private notified = new Map<string, Set<string>>();
 
   constructor(
     logger: Logger,
@@ -276,7 +285,7 @@ export class ActionlintLinter implements vscode.Disposable {
 
     const failure = linted && this.docs.get(linted.uri.toString())?.failure;
     const config = failure && this.detector.latest(settings, failure.cwd);
-    if (config && failure.kind !== "failed") {
+    if (config && failure.brokenEngine) {
       this.showStatus(linted, config, failure.cwd);
     } else {
       this.statusBar.hide();
@@ -364,32 +373,33 @@ export class ActionlintLinter implements vscode.Disposable {
   private notify(
     level: "error" | "warning",
     config: ActionlintConfig,
-    { message, cwd }: LintFailure,
+    failure: LintFailure,
   ): void {
-    const key = [config.engine, config.executable, message].join("\n");
-    const known = [...this.notified.values()].some((keys) => keys.has(key));
+    const { cwd, key, message } = failure;
+    const own = this.notified.get(cwd);
+    // Another directory's notification covers this one too, unless linting
+    // worked here before and the other directory has no such document open.
+    const known =
+      own?.has(key) ||
+      [...this.docs.values()].some(
+        (state) => state.failure !== failure && state.failure?.key === key,
+      ) ||
+      (!own && [...this.notified.values()].some((keys) => keys.has(key)));
     this.forgetSolvedFailures(cwd);
-    const keys = this.notified.get(cwd) ?? new Map<string, string>();
-    this.notified.set(cwd, keys.set(key, message));
     if (!known) {
       showNotification(this.logger, level, `${config.engine}: ${message}`);
     }
   }
 
-  /** Forget a directory's failures that no document has anymore. */
+  /** Only remember a directory's failures that documents still have. */
   private forgetSolvedFailures(cwd: string): void {
-    const current = new Set<string>();
+    const keys = new Set<string>();
     for (const { failure } of this.docs.values()) {
       if (failure?.cwd === cwd) {
-        current.add(failure.message);
+        keys.add(failure.key);
       }
     }
-    const keys = this.notified.get(cwd);
-    for (const [key, message] of keys ?? []) {
-      if (!current.has(message)) {
-        keys?.delete(key);
-      }
-    }
+    this.notified.set(cwd, keys);
   }
 
   /** Show the state of a document in the status bar. */
@@ -435,7 +445,7 @@ export class ActionlintLinter implements vscode.Disposable {
     if (isConfig || document.uri.scheme !== "file") {
       return [...this.docs.values()].find(
         ({ failure }) =>
-          failure?.cwd === cwd && (isConfig || failure.kind !== "failed"),
+          failure?.cwd === cwd && (isConfig || failure.brokenEngine),
       )?.failure;
     }
     return this.docs.get(document.uri.toString())?.failure;
@@ -513,7 +523,8 @@ export class ActionlintLinter implements vscode.Disposable {
       this.logger.debug(`stderr: ${result.stderr}`);
     }
 
-    if (config.detection?.found && isBinaryProblem(result)) {
+    const brokenEngine = isBinaryProblem(result);
+    if (config.detection?.found && brokenEngine) {
       // The next lint looks for an engine that works. Repeating this one
       // could go on forever with engines that only work sometimes.
       this.detector.invalidate(cwd);
@@ -525,7 +536,8 @@ export class ActionlintLinter implements vscode.Disposable {
       this.logger[isError ? "error" : "info"](message);
       this.diagnostics.set(document.uri, []);
       const kind = isError ? (result.failure ?? "failed") : "unexpectedOutput";
-      state.failure = { kind, message, cwd };
+      const key = [config.engine, config.executable, message].join("\n");
+      state.failure = { kind, message, cwd, brokenEngine, key };
       this.notify(isError ? "error" : "warning", config, state.failure);
       this.updateStatusBar(document);
       return;

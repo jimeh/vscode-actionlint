@@ -192,7 +192,11 @@ export function runActionlint(
         // Parse JSON output.
         try {
           const output = stdout.trim();
-          if (!output || output === "null" || output === "[]") {
+          const parsed: unknown = output ? JSON.parse(output) : null;
+          if (
+            parsed === null ||
+            (Array.isArray(parsed) && parsed.length === 0)
+          ) {
             if (exitCode === 1) {
               done(
                 {
@@ -213,7 +217,6 @@ export function runActionlint(
             done({ errors: [] }, { exitCode, stderr });
             return;
           }
-          const parsed: unknown = JSON.parse(output);
           if (!isFindings(parsed)) {
             done(
               {

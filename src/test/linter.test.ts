@@ -1522,6 +1522,10 @@ suite("ActionlintLinter — engine failures", () => {
       await linter.lintDocument(doc);
       assert.strictEqual(statusBar.state, "notInstalled");
 
+      failing.set("valid.yml", { ...failed, brokenBinary: true });
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "failed");
+
       // Says nothing about this version.
       failing.set("valid.yml", failed);
       await linter.lintDocument(doc);
@@ -1531,6 +1535,47 @@ suite("ActionlintLinter — engine failures", () => {
         "workbench.action.closeActiveEditor",
       );
       provider.dispose();
+    }
+  });
+
+  test("a closed document does not hide that another broke", async () => {
+    const workspace = vscode.workspace as unknown as Record<string, unknown>;
+    const original = workspace.onDidCloseTextDocument;
+    const closed = new vscode.EventEmitter<vscode.TextDocument>();
+    workspace.onDidCloseTextDocument = closed.event;
+    let broken = true;
+    const runner: RunActionlint = async () =>
+      broken ? { ...failed, failure: "notInstalled" } : { errors: [] };
+    const doc = createDocument(path.join(tmpDir, "a"), "a.yml");
+    const other = createDocument(path.join(tmpDir, "b"), "b.yml");
+    try {
+      await withOpenDocuments([], async () => {
+        linter = createLinter(createLogger(), statusBar, runner);
+        // The user learns about it once, also when browsing directories.
+        await linter.lintDocument(other);
+        closed.fire(other);
+        await linter.lintDocument(doc);
+        assert.strictEqual(shown(boom).length, 1);
+
+        for (const notifications of [2, 3]) {
+          broken = false;
+          await linter.lintDocument(doc);
+          broken = true;
+          await linter.lintDocument(doc);
+          assert.strictEqual(shown(boom).length, notifications);
+        }
+
+        // Known from the open document, even where linting worked before.
+        const third = createDocument(path.join(tmpDir, "c"), "c.yml");
+        broken = false;
+        await linter.lintDocument(third);
+        broken = true;
+        await linter.lintDocument(third);
+        assert.strictEqual(shown(boom).length, 3);
+      });
+    } finally {
+      workspace.onDidCloseTextDocument = original;
+      closed.dispose();
     }
   });
 
@@ -1877,14 +1922,14 @@ suite("ActionlintLinter — engine failures", () => {
       await activate(doc);
       const logger = createLogger();
       const originalPath = process.env.PATH;
-      process.env.PATH = [tmpDir, "/usr/bin", "/bin"].join(path.delimiter);
+      process.env.PATH = tmpDir;
       try {
         linter = new ActionlintLinter(logger as any, statusBar);
         await linter.lintDocument(doc);
         assert.strictEqual(statusBar.state, "notInstalled");
         assert.match(at(logger.errors, 0), /^Neither actionlint nor arbitre/);
 
-        writeShim("arbitre", "cat >/dev/null\necho '[]'");
+        writeShim("arbitre", "/bin/cat >/dev/null\necho '[]'");
         await linter.lintDocument(doc);
         assert.strictEqual(statusText(), "$(check) arbitre");
       } finally {

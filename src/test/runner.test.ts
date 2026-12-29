@@ -653,6 +653,7 @@ suite("runActionlint — engine invocation", () => {
       ["$(kill -KILL $$)", 0o755, true],
       ["$(echo 'No version is set' >&3; echo 1)", 0o755, true],
       ["$(echo '{}' >&3; echo 1)", 0o755, true],
+      ["$(echo '[ ]' >&3; echo 1)", 0o755, true],
       [
         `$(echo '[{"message":"m","line":1,"column":1}]' >&3; echo 1)`,
         0o755,
