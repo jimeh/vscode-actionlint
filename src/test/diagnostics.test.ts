@@ -1124,6 +1124,27 @@ suite("toDiagnostics — arbitre", () => {
     assert.strictEqual(linked.target.toString(), "http://example.com/rules");
   });
 
+  test("pyflakes columns count bytes", () => {
+    const finding = (line: number) =>
+      makeError({
+        kind: "pyflakes",
+        // As reported by pyflakes 3.4.0 for this script.
+        message:
+          "pyflakes reported issue in this script: " +
+          "1:24: undefined name 'missing'",
+        line,
+      });
+    const script = "print('🚀é'); print(missing)";
+    const text = `- run: |\n    ${script}\n- run: ${script}`;
+    for (const convert of [arbitreDiagnostics, toDiagnostics]) {
+      const diags = convert([finding(1), finding(3)], {}, text);
+      assert.deepStrictEqual(
+        diags.map((d) => covered(text, d)),
+        ["missing)", "missing)"],
+      );
+    }
+  });
+
   test("pyflakes falls back to the converted engine range", () => {
     // Flow style puts the script on another line than the key, which
     // the remap cannot follow.

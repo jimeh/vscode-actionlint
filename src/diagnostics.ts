@@ -43,18 +43,24 @@ function toSeverity(
   return engine.severity(finding, shellcheckSeverity);
 }
 
+/** Unit in which a linter counts columns. */
+type ColumnUnit = "utf16" | "codePoint" | "utf8";
+
 /**
- * Convert an offset counted in Unicode code points to the UTF-16
- * offset VS Code uses. Offsets past the end of the text stay past it.
+ * Convert an offset to the UTF-16 offset VS Code uses. Offsets past the
+ * end of the text stay past it.
  */
-function toUtf16Offset(text: string, codePoints: number): number {
-  let remaining = codePoints;
+function toUtf16Offset(text: string, count: number, unit: ColumnUnit): number {
+  if (unit === "utf16") {
+    return count;
+  }
+  let remaining = count;
   let offset = 0;
   for (const char of text) {
     if (remaining <= 0) {
       break;
     }
-    remaining--;
+    remaining -= unit === "utf8" ? Buffer.byteLength(char) : 1;
     offset += char.length;
   }
   return offset + Math.max(0, remaining);
@@ -119,11 +125,13 @@ export function parsePyflakesPosition(
  * @param runLine    0-based document line of the `run:` keyword
  * @param scriptPos  1-based line:col within the script body
  * @param lines      Document text split by newlines
+ * @param unit       What `scriptPos.col` counts
  */
 export function resolveScriptRange(
   runLine: number,
   scriptPos: ScriptPosition,
   lines: string[],
+  unit: ColumnUnit = "utf16",
 ): vscode.Range | undefined {
   if (runLine < 0 || runLine >= lines.length) {
     return undefined;
@@ -166,12 +174,14 @@ export function resolveScriptRange(
       return undefined;
     }
 
-    const docCol = indent + (scriptPos.col - 1);
+    const docText = lines[docLine]!;
+    const docCol =
+      indent + toUtf16Offset(docText.slice(indent), scriptPos.col - 1, unit);
     if (docCol < 0) {
       return undefined;
     }
 
-    const endCol = Math.max(docCol + 1, lines[docLine]!.trimEnd().length);
+    const endCol = Math.max(docCol + 1, docText.trimEnd().length);
     return new vscode.Range(docLine, docCol, docLine, endCol);
   }
 
@@ -181,8 +191,11 @@ export function resolveScriptRange(
   }
 
   const quoteOffset = value.startsWith('"') || value.startsWith("'") ? 1 : 0;
-  const docCol = valueOffset + quoteOffset + (scriptPos.col - 1);
   const lineText = lines[runLine]!;
+  const scriptStart = valueOffset + quoteOffset;
+  const docCol =
+    scriptStart +
+    toUtf16Offset(lineText.slice(scriptStart), scriptPos.col - 1, unit);
   if (docCol < 0 || docCol >= lineText.length) {
     return undefined;
   }
@@ -228,8 +241,8 @@ export function toDiagnostics(
 
     if (engine.codePointColumns) {
       const lineText = getLines()[line] ?? "";
-      col = toUtf16Offset(lineText, col);
-      endCol = toUtf16Offset(lineText, endCol);
+      col = toUtf16Offset(lineText, col, "codePoint");
+      endCol = toUtf16Offset(lineText, endCol, "codePoint");
     }
 
     let range = new vscode.Range(line, col, line, endCol);
@@ -237,6 +250,7 @@ export function toDiagnostics(
     let shellcheckCode: string | undefined;
     let shellcheckSeverity: vscode.DiagnosticSeverity | undefined;
     let scriptPos: ScriptPosition | undefined;
+    let scriptUnit: ColumnUnit = "utf16";
 
     if (err.kind === "shellcheck") {
       const m = shellcheckRe.exec(err.message);
@@ -257,11 +271,15 @@ export function toDiagnostics(
           message = m[3];
         }
         scriptPos = parsePyflakesPosition(err.message);
+        // Except for syntax errors, which count code points but cannot be
+        // told apart by their message.
+        scriptUnit = "utf8";
       }
     }
 
     if (scriptPos) {
-      range = resolveScriptRange(line, scriptPos, getLines()) ?? range;
+      range =
+        resolveScriptRange(line, scriptPos, getLines(), scriptUnit) ?? range;
     }
 
     const diagnostic = new vscode.Diagnostic(
