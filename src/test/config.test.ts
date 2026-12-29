@@ -7,6 +7,8 @@ suite("getConfig", () => {
 
   teardown(async () => {
     const keys = [
+      "engine",
+      "arbitreExecutable",
       "executable",
       "shellcheckExecutable",
       "pyflakesExecutable",
@@ -31,7 +33,11 @@ suite("getConfig", () => {
     const config = getConfig(true);
 
     assert.strictEqual(config.enable, true);
-    assert.strictEqual(config.executable, "actionlint");
+    assert.strictEqual(config.engine, "auto");
+    assert.deepStrictEqual(config.executables, {
+      actionlint: "actionlint",
+      arbitre: "arbitre",
+    });
     assert.strictEqual(config.runTrigger, "onType");
     assert.strictEqual(config.debounceDelay, 300);
     assert.deepStrictEqual(config.ignoreErrors, []);
@@ -56,8 +62,88 @@ suite("getConfig", () => {
     const trusted = getConfig(true);
     const untrusted = getConfig(false);
 
-    assert.strictEqual(trusted.executable, "./bin/actionlint-workspace");
-    assert.strictEqual(untrusted.executable, "/usr/bin/actionlint-global");
+    assert.strictEqual(
+      trusted.executables.actionlint,
+      "./bin/actionlint-workspace",
+    );
+    assert.strictEqual(
+      untrusted.executables.actionlint,
+      "/usr/bin/actionlint-global",
+    );
+  });
+
+  test("global actionlint executable does not apply to arbitre", async () => {
+    await configSection.update(
+      "executable",
+      "/usr/bin/actionlint-global",
+      vscode.ConfigurationTarget.Global,
+    );
+    await configSection.update(
+      "engine",
+      "arbitre",
+      vscode.ConfigurationTarget.Workspace,
+    );
+
+    const defaulted = getConfig(true);
+    assert.strictEqual(defaulted.engine, "arbitre");
+    assert.strictEqual(defaulted.executables.arbitre, "arbitre");
+
+    await configSection.update(
+      "arbitreExecutable",
+      "/usr/bin/arbitre-global",
+      vscode.ConfigurationTarget.Global,
+    );
+    assert.strictEqual(
+      getConfig(true).executables.arbitre,
+      "/usr/bin/arbitre-global",
+    );
+  });
+
+  test("untrusted mode ignores workspace engine and arbitre path", async () => {
+    await configSection.update(
+      "executable",
+      "/usr/bin/actionlint-global",
+      vscode.ConfigurationTarget.Global,
+    );
+    await configSection.update(
+      "engine",
+      "arbitre",
+      vscode.ConfigurationTarget.Workspace,
+    );
+    await configSection.update(
+      "arbitreExecutable",
+      "./bin/arbitre-workspace",
+      vscode.ConfigurationTarget.Workspace,
+    );
+
+    const trusted = getConfig(true);
+    assert.strictEqual(trusted.engine, "arbitre");
+    assert.strictEqual(trusted.executables.arbitre, "./bin/arbitre-workspace");
+
+    const untrusted = getConfig(false);
+    assert.strictEqual(untrusted.engine, "auto");
+    assert.strictEqual(untrusted.executables.arbitre, "arbitre");
+
+    // The user's own choice of engine still applies.
+    await configSection.update(
+      "engine",
+      "arbitre",
+      vscode.ConfigurationTarget.Global,
+    );
+    const userEngine = getConfig(false);
+    assert.strictEqual(userEngine.engine, "arbitre");
+    assert.strictEqual(userEngine.executables.arbitre, "arbitre");
+  });
+
+  test("unknown engine falls back to auto", async () => {
+    await configSection.update(
+      "engine",
+      "constructor",
+      vscode.ConfigurationTarget.Global,
+    );
+
+    const config = getConfig(true);
+    assert.strictEqual(config.engine, "auto");
   });
 
   test("untrusted mode ignores workspace helper path overrides", async () => {

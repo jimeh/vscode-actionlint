@@ -1,0 +1,84 @@
+[
+  {
+    "message": "shellcheck reported issue in this script: SC2086:info:1:23: Double quote to prevent globbing and word splitting",
+    "filepath": ".github/workflows/workflow.yml",
+    "line": 11,
+    "column": 36,
+    "kind": "shellcheck",
+    "snippet": "      - run: echo \"🚀 ship\" \u0026\u0026 echo $EMOJI \u0026\u0026 true\n                                    ^~~~~~",
+    "end_column": 41,
+    "id": "shellcheck",
+    "severity": "error",
+    "doc_url": "https://arbitre.jdx.dev/rules#shellcheck",
+    "end_line": 11
+  },
+  {
+    "message": "shellcheck reported issue in this script: SC2086:info:1:30: Double quote to prevent globbing and word splitting",
+    "filepath": ".github/workflows/workflow.yml",
+    "line": 12,
+    "column": 46,
+    "kind": "shellcheck",
+    "snippet": "      - run: 'printf ''%s'' \"quoted\" \u0026\u0026 echo $ESCAPED \u0026\u0026 true'\n                                             ^~~~~~~~",
+    "end_column": 53,
+    "id": "shellcheck",
+    "severity": "error",
+    "doc_url": "https://arbitre.jdx.dev/rules#shellcheck",
+    "end_line": 12
+  },
+  {
+    "message": "shellcheck reported issue in this script: SC2086:info:1:30: Double quote to prevent globbing and word splitting",
+    "filepath": ".github/workflows/workflow.yml",
+    "line": 14,
+    "column": 40,
+    "kind": "shellcheck",
+    "snippet": "          echo \"text with run: inside\" $BLOCK \u0026\u0026 true\n                                       ^~~~~~",
+    "end_column": 45,
+    "id": "shellcheck",
+    "severity": "error",
+    "doc_url": "https://arbitre.jdx.dev/rules#shellcheck",
+    "end_line": 14
+  },
+  {
+    "message": "pyflakes reported issue in this script: 1:1: 'sys' imported but unused",
+    "filepath": ".github/workflows/workflow.yml",
+    "line": 19,
+    "column": 9,
+    "kind": "pyflakes",
+    "snippet": "        run: |\n        ^~~~",
+    "end_column": 12,
+    "id": "pyflakes",
+    "severity": "error",
+    "doc_url": "https://arbitre.jdx.dev/rules#pyflakes",
+    "end_line": 19
+  },
+  {
+    "message": "pyflakes reported issue in this script: 3:7: undefined name 'missing'",
+    "filepath": ".github/workflows/workflow.yml",
+    "line": 19,
+    "column": 9,
+    "kind": "pyflakes",
+    "snippet": "        run: |\n        ^~~~",
+    "end_column": 12,
+    "id": "pyflakes",
+    "severity": "error",
+    "doc_url": "https://arbitre.jdx.dev/rules#pyflakes",
+    "end_line": 19
+  },
+  {
+    "message": "action \"actions/checkout@v4\" must be pinned to a full-length commit SHA like \"{owner}/{repo}@{sha}\" because the \"unpinned-uses\" rule is enabled",
+    "filepath": ".github/workflows/workflow.yml",
+    "line": 23,
+    "column": 15,
+    "kind": "action",
+    "snippet": "      - uses: actions/checkout@v4\n              ^~~~~~~~~~~~~~~~~~~",
+    "end_column": 33,
+    "id": "unpinned-uses",
+    "severity": "warn",
+    "doc_url": "https://arbitre.jdx.dev/rules#unpinned-uses",
+    "end_line": 23,
+    "no_fix": {
+      "code": "online-required",
+      "reason": "pinning needs GitHub to resolve the tag, run with --online to enable the fix"
+    }
+  }
+]

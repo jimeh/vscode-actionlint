@@ -2,7 +2,14 @@ import * as assert from "assert";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { debounce, findConfigFile, normalizePath } from "../utils";
+import type * as vscode from "vscode";
+import { ENGINES } from "../engines";
+import {
+  debounce,
+  findConfigFile,
+  isConfigFile,
+  normalizePath,
+} from "../utils";
 
 suite("debounce", () => {
   test("calls function after delay", (done) => {
@@ -89,7 +96,7 @@ suite("normalizePath", () => {
   });
 });
 
-// isWorkflowFile / isActionlintConfigFile tests require VS Code API
+// isWorkflowFile / isConfigFile tests require VS Code API
 // mocking which is complex. We test the regex logic directly instead.
 suite("workflow file path matching", () => {
   const re = /\.github\/workflows\/[^/]+\.(yml|yaml)$/;
@@ -151,7 +158,28 @@ suite("actionlint config file path matching", () => {
   });
 });
 
+suite("isConfigFile", () => {
+  function isConfig(engine: keyof typeof ENGINES, fsPath: string): boolean {
+    const doc = { languageId: "yaml", uri: { fsPath } };
+    return isConfigFile(
+      doc as unknown as vscode.TextDocument,
+      ENGINES[engine].configFileNames,
+    );
+  }
+
+  test("recognizes only the files the engine reads", () => {
+    assert.ok(isConfig("actionlint", "/p/.github/actionlint.yml"));
+    assert.ok(!isConfig("actionlint", "/p/.github/arbitre.yaml"));
+    assert.ok(isConfig("arbitre", "/p/.github/arbitre.yaml"));
+    assert.ok(isConfig("arbitre", "/p/.github/jactionlint.yml"));
+    assert.ok(isConfig("arbitre", "/p/.github/actionlint.yaml"));
+    assert.ok(!isConfig("arbitre", "/p/arbitre.yaml"));
+    assert.ok(!isConfig("arbitre", "/p/.github/workflows/arbitre.yaml"));
+  });
+});
+
 suite("findConfigFile", () => {
+  const { configFileNames } = ENGINES.actionlint;
   let tmpDir: string;
 
   setup(() => {
@@ -163,12 +191,12 @@ suite("findConfigFile", () => {
   });
 
   test("returns undefined when no config exists", () => {
-    assert.strictEqual(findConfigFile(tmpDir), undefined);
+    assert.strictEqual(findConfigFile(tmpDir, configFileNames), undefined);
   });
 
   test("returns undefined when .github dir exists but no config", () => {
     fs.mkdirSync(path.join(tmpDir, ".github"), { recursive: true });
-    assert.strictEqual(findConfigFile(tmpDir), undefined);
+    assert.strictEqual(findConfigFile(tmpDir, configFileNames), undefined);
   });
 
   test("finds actionlint.yaml", () => {
@@ -177,7 +205,7 @@ suite("findConfigFile", () => {
     const configPath = path.join(ghDir, "actionlint.yaml");
     fs.writeFileSync(configPath, "");
 
-    const result = findConfigFile(tmpDir);
+    const result = findConfigFile(tmpDir, configFileNames);
     assert.ok(result);
     assert.strictEqual(result.filePath, configPath);
     assert.strictEqual(result.baseName, "actionlint.yaml");
@@ -189,7 +217,7 @@ suite("findConfigFile", () => {
     const configPath = path.join(ghDir, "actionlint.yml");
     fs.writeFileSync(configPath, "");
 
-    const result = findConfigFile(tmpDir);
+    const result = findConfigFile(tmpDir, configFileNames);
     assert.ok(result);
     assert.strictEqual(result.filePath, configPath);
     assert.strictEqual(result.baseName, "actionlint.yml");
@@ -201,8 +229,38 @@ suite("findConfigFile", () => {
     fs.writeFileSync(path.join(ghDir, "actionlint.yaml"), "");
     fs.writeFileSync(path.join(ghDir, "actionlint.yml"), "");
 
-    const result = findConfigFile(tmpDir);
+    const result = findConfigFile(tmpDir, configFileNames);
     assert.ok(result);
     assert.strictEqual(result.baseName, "actionlint.yaml");
+  });
+
+  test("tries arbitre's files in its own lookup order", () => {
+    const ghDir = path.join(tmpDir, ".github");
+    fs.mkdirSync(ghDir, { recursive: true });
+    const names = [
+      "arbitre.yaml",
+      "arbitre.yml",
+      "jactionlint.yaml",
+      "jactionlint.yml",
+      "actionlint.yaml",
+      "actionlint.yml",
+    ];
+    for (const name of names) {
+      fs.writeFileSync(path.join(ghDir, name), "");
+    }
+
+    for (const name of names) {
+      const result = findConfigFile(tmpDir, ENGINES.arbitre.configFileNames);
+      assert.strictEqual(result?.baseName, name);
+      fs.unlinkSync(result.filePath);
+    }
+  });
+
+  test("actionlint ignores arbitre's config files", () => {
+    const ghDir = path.join(tmpDir, ".github");
+    fs.mkdirSync(ghDir, { recursive: true });
+    fs.writeFileSync(path.join(ghDir, "arbitre.yaml"), "");
+
+    assert.strictEqual(findConfigFile(tmpDir, configFileNames), undefined);
   });
 });

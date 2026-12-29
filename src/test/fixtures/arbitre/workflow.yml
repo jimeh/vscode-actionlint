@@ -1,0 +1,23 @@
+name: arbitre findings
+
+on: push
+
+permissions: {}
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "🚀 ship" && echo $EMOJI && true
+      - run: 'printf ''%s'' "quoted" && echo $ESCAPED && true'
+      - run: |
+          echo "text with run: inside" $BLOCK && true
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - shell: python
+        run: |
+          import sys
+          print("🚀")
+          print(missing)
+      - uses: actions/checkout@v4

@@ -7,6 +7,11 @@
 export class CancellableTask {
   private current?: { ctrl: AbortController };
 
+  /** Whether a run is in flight. */
+  get running(): boolean {
+    return this.current !== undefined;
+  }
+
   /**
    * Run `fn` with an {@link AbortSignal}. If another `run()`
    * is called before this one completes, or `cancel()` is
