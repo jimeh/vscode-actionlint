@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { ENGINES } from "./engines";
+import { ENGINES, notFoundMessage } from "./engines";
 import type { ActionlintError, ActionlintConfig } from "./types";
 import { normalizePath } from "./utils";
 
@@ -113,10 +113,7 @@ export function runActionlint(
             {
               errors: [],
               failure: "notInstalled",
-              executionError:
-                `${engine.name} binary not found at "${config.executable}". ` +
-                `Install it (${engine.installUrl}) ` +
-                `or set actionlint.${engine.executableSetting} in settings.`,
+              executionError: notFoundMessage(config),
             },
             { stderr },
           );

@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { ENGINES, type Engine } from "./engines";
+import type { EngineDetection } from "./types";
 
 /** Per-folder config file status for multi-root workspaces. */
 export interface WorkspaceConfigStatus {
@@ -66,6 +67,7 @@ export class StatusBar implements vscode.Disposable {
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
     engine: Engine = ENGINES.actionlint,
+    detection?: EngineDetection,
   ): void {
     this._state = "idle";
     this.item.text = `$(check) ${engine.name}`;
@@ -74,6 +76,7 @@ export class StatusBar implements vscode.Disposable {
       "No issues",
       executable,
       configStatus,
+      detection,
     );
     this.item.backgroundColor = undefined;
     this.item.show();
@@ -84,6 +87,7 @@ export class StatusBar implements vscode.Disposable {
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
     engine: Engine = ENGINES.actionlint,
+    detection?: EngineDetection,
   ): void {
     this._state = "running";
     this.item.text = `$(sync~spin) ${engine.name}`;
@@ -92,6 +96,7 @@ export class StatusBar implements vscode.Disposable {
       "Running...",
       executable,
       configStatus,
+      detection,
     );
     this.item.backgroundColor = undefined;
     this.item.show();
@@ -102,19 +107,29 @@ export class StatusBar implements vscode.Disposable {
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
     engine: Engine = ENGINES.actionlint,
+    detection?: EngineDetection,
   ): void {
     this.setWarningState(
       engine,
       "notInstalled",
       "Binary not found",
-      (md) =>
+      (md) => {
+        const candidates =
+          detection === "notFound" ? Object.values(ENGINES) : [engine];
+        const installs = candidates.map(
+          (e) => `[Install ${e.name}](${e.installUrl})`,
+        );
+        const settings = candidates.map(
+          (e) => `\`actionlint.${e.executableSetting}\``,
+        );
         md.appendMarkdown(
-          `[Install ${engine.name}](${engine.installUrl})` +
-            ` or update \`actionlint.${engine.executableSetting}\`` +
-            " in settings.",
-        ),
+          `${installs.join(" or ")}, or update ` +
+            `${settings.join(" or ")} in settings.`,
+        );
+      },
       executable,
       configStatus,
+      detection,
     );
   }
 
@@ -123,6 +138,7 @@ export class StatusBar implements vscode.Disposable {
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
     engine: Engine = ENGINES.actionlint,
+    detection?: EngineDetection,
   ): void {
     this.setWarningState(
       engine,
@@ -137,6 +153,7 @@ export class StatusBar implements vscode.Disposable {
         ),
       executable,
       configStatus,
+      detection,
     );
   }
 
@@ -146,6 +163,7 @@ export class StatusBar implements vscode.Disposable {
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
     engine: Engine = ENGINES.actionlint,
+    detection?: EngineDetection,
   ): void {
     this.setWarningState(
       engine,
@@ -154,6 +172,7 @@ export class StatusBar implements vscode.Disposable {
       (md) => appendUntrustedText(md, message),
       executable,
       configStatus,
+      detection,
     );
   }
 
@@ -175,6 +194,7 @@ export class StatusBar implements vscode.Disposable {
     appendBody: (md: vscode.MarkdownString) => void,
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
+    detection?: EngineDetection,
   ): void {
     this._state = state;
     this.item.text = `$(warning) ${engine.name}`;
@@ -184,6 +204,7 @@ export class StatusBar implements vscode.Disposable {
       appendBody,
       executable,
       configStatus,
+      detection,
     );
     this.item.backgroundColor = new vscode.ThemeColor(
       "statusBarItem.warningBackground",
@@ -200,6 +221,7 @@ export class StatusBar implements vscode.Disposable {
     status: string,
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
+    detection?: EngineDetection,
   ): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${engine.name}** - `);
@@ -207,6 +229,9 @@ export class StatusBar implements vscode.Disposable {
     md.appendMarkdown("\n\nBinary: `");
     md.appendText(executable || engine.name);
     md.appendMarkdown("`");
+    if (detection === "found") {
+      md.appendMarkdown(" (selected automatically)");
+    }
     this.appendConfigSection(md, configStatus);
     return md;
   }
@@ -221,6 +246,7 @@ export class StatusBar implements vscode.Disposable {
     appendBody: (md: vscode.MarkdownString) => void,
     executable?: string,
     configStatus?: WorkspaceConfigStatus[],
+    detection?: EngineDetection,
   ): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${engine.name}** - `);
@@ -228,6 +254,9 @@ export class StatusBar implements vscode.Disposable {
     md.appendMarkdown("\n\nConfigured: `");
     md.appendText(executable || engine.name);
     md.appendMarkdown("`");
+    if (detection === "found") {
+      md.appendMarkdown(" (selected automatically)");
+    }
     this.appendConfigSection(md, configStatus);
     md.appendMarkdown("\n\n");
     appendBody(md);

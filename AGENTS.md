@@ -45,9 +45,9 @@ code.
 
 ## Architecture
 
-**Core flow**: document event → ActionlintLinter → runActionlint (execFile
-with stdin) → toDiagnostics (1-based → 0-based coordinates) → VS Code
-diagnostics collection.
+**Core flow**: document event → ActionlintLinter → EngineDetector →
+runActionlint (execFile with stdin) → toDiagnostics (1-based → 0-based
+coordinates) → VS Code diagnostics collection.
 
 **Concurrency**: per-document operation ID counters + AbortControllers.
 New lint aborts the previous one; stale results are discarded by comparing
@@ -67,9 +67,12 @@ operation IDs. Grep for `operationIds`, `abortControllers` in the linter.
   linter message for line:col, maps through YAML block/inline scalar layout).
   arbitre already resolves shellcheck positions, so only its pyflakes findings
   go through `resolveScriptRange`; its columns count Unicode code points and
-  are converted to UTF-16
-- `getConfig` — reads `workspace.getConfiguration("actionlint")`;
-  `executable` is the selected engine's executable
+  are converted to UTF-16. pyflakes counts UTF-8 bytes with either engine
+- `getConfig` — reads `workspace.getConfiguration("actionlint")`. The engine
+  can be `auto`; `EngineDetector` turns the settings into the config to run
+- `EngineDetector` — picks the engine for `auto` per working directory by
+  running `--version`, and caches the choice. A `PATH` lookup is not enough,
+  because version managers keep shims there for inactive tools
 - `isWorkflowFile` — path matching for `.github/workflows/*.{yml,yaml}`
 
 ## CI/CD
@@ -92,6 +95,9 @@ propagation, and dispose-during-inflight scenarios.
 for expected state instead of fixed `sleep()` delays. This avoids flaky
 tests caused by non-deterministic VS Code event timing (e.g.
 `onDidChangeActiveTextEditor` after `showTextDocument`).
+
+Create linters with `createLinter()` in linter tests. It fakes the check for
+installed engines, which would otherwise depend on the machine.
 
 Config file changes re-lint open documents. A test that changes files in
 `.github/` must `await settleFileEvents()` in its teardown, or the late events

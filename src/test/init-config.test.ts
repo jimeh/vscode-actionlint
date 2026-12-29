@@ -33,7 +33,7 @@ function getFixtureFolderUri(): string {
 /** Check whether the actionlint binary is available. */
 function hasActionlint(): boolean {
   try {
-    execFileSync(getConfig().executable, ["--version"], {
+    execFileSync(getConfig().executables.actionlint, ["--version"], {
       timeout: 5_000,
     });
     return true;

@@ -74,6 +74,26 @@ const arbitreSeverityMap: Record<string, vscode.DiagnosticSeverity> = {
   info: vscode.DiagnosticSeverity.Information,
 };
 
+/** Explain that the executable of the selected engine does not exist. */
+export function notFoundMessage(config: ActionlintConfig): string {
+  const { actionlint, arbitre } = ENGINES;
+  if (config.detection === "notFound") {
+    return (
+      "Neither actionlint nor arbitre could be run. Install " +
+      `actionlint (${actionlint.installUrl}) or ` +
+      `arbitre (${arbitre.installUrl}), or set ` +
+      `actionlint.${actionlint.executableSetting} or ` +
+      `actionlint.${arbitre.executableSetting} in settings.`
+    );
+  }
+  const engine = ENGINES[config.engine];
+  return (
+    `${engine.name} binary not found at "${config.executable}". ` +
+    `Install it (${engine.installUrl}) ` +
+    `or set actionlint.${engine.executableSetting} in settings.`
+  );
+}
+
 /** Flags both engines share, apart from the number of dashes. */
 function sharedFlags(dashes: "-" | "--", config: ActionlintConfig): string[] {
   const args: string[] = [];

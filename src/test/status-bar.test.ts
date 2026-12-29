@@ -247,6 +247,27 @@ suite("StatusBar", () => {
     assert.ok(value.includes("`actionlint.arbitreExecutable`"));
   });
 
+  test("tells when the engine was selected automatically", () => {
+    const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
+    const value = () => (item.tooltip as vscode.MarkdownString).value;
+    statusBar.idle("arbitre", undefined, ENGINES.arbitre, "found");
+    assert.ok(value().includes("`arbitre` (selected automatically)"));
+    statusBar.idle("arbitre", undefined, ENGINES.arbitre);
+    assert.ok(!value().includes("automatically"));
+  });
+
+  test("notInstalled offers every engine when none was found", () => {
+    statusBar.notInstalled(undefined, undefined, undefined, "notFound");
+    const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
+    const { value } = item.tooltip as vscode.MarkdownString;
+    for (const engine of Object.values(ENGINES)) {
+      assert.ok(
+        value.includes(`[Install ${engine.name}](${engine.installUrl})`),
+      );
+      assert.ok(value.includes(`\`actionlint.${engine.executableSetting}\``));
+    }
+  });
+
   test("failed shows the error as text, not markdown", () => {
     statusBar.failed("unknown key [x](command:actionlint.initConfig)", "arb", [
       {

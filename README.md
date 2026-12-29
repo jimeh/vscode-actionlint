@@ -18,14 +18,15 @@ Lint GitHub Actions workflow files using
 </div>
 
 A Visual Studio Code extension that provides inline diagnostics for GitHub
-Actions workflow files. It runs [actionlint], or optionally [arbitre], against
+Actions workflow files. It runs [actionlint] or [arbitre] against
 your workflow files and surfaces errors directly in the editor as you work.
 
 ## Requirements
 
-- **[actionlint]** must be installed and available on your `PATH` (or
-  configured via `actionlint.executable`). Alternatively, install **[arbitre]**
-  3.1 or later and [select it as the engine](#using-arbitre).
+- **[actionlint]**, or **[arbitre]** 3.1 or later, must be installed and
+  available on your `PATH` (or configured via `actionlint.executable` or
+  `actionlint.arbitreExecutable`). See
+  [Choosing a linter](#choosing-a-linter).
 - **[shellcheck]** _(optional)_ — enables deeper lint checks for shell scripts
   in `run:` steps.
 - **[pyflakes]** _(optional)_ — enables lint checks for Python scripts in
@@ -47,7 +48,7 @@ The extension activates automatically when a workspace contains a
 - Lint on type with configurable debounce (default) or on save.
 - Regex-based error ignore patterns (`actionlint.ignoreErrors`).
 - Per-rule diagnostic severity overrides (`actionlint.ruleSeverities`).
-- Choice of linter: [actionlint] (default) or [arbitre].
+- Uses [actionlint] or [arbitre], whichever is installed.
 - Configurable executable paths.
 - Optional [shellcheck] and [pyflakes] integration for deeper `run:` step
   analysis, with errors resolved to exact positions within script bodies.
@@ -56,15 +57,29 @@ The extension activates automatically when a workspace contains a
 - Status bar indicator showing the selected linter and lint state.
 - Output channel logging with configurable verbosity.
 
-## Using arbitre
+## Choosing a linter
 
-Set the engine in your settings:
+By default, the extension uses actionlint if it runs in the workspace folder,
+and otherwise arbitre. The status bar shows which one is in use. The choice is
+kept until you change an `actionlint.*` setting, reload the window, or the
+linter stops working.
+
+Set the engine to always use the same one:
 
 ```json
 {
   "actionlint.engine": "arbitre"
 }
 ```
+
+Do this in the workspace settings if everyone working on a repository should get
+the same findings, or if you use `actionlint.additionalArgs`, since the two
+linters accept different options.
+
+If you set `actionlint.executable` to a custom path, `auto` always uses
+actionlint, and reports when that path does not work.
+
+## Using arbitre
 
 - The extension always passes `--no-online`, so checks that query GitHub or
   container registries do not run in the editor, even when your arbitre config
@@ -80,20 +95,20 @@ Set the engine in your settings:
 
 All settings live under the `actionlint.*` namespace.
 
-| Setting                           | Type                             | Default        | Description                                                                                                                                                                                                                                  |
-| --------------------------------- | -------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `actionlint.enable`               | `boolean`                        | `true`         | Enable or disable linting.                                                                                                                                                                                                                   |
-| `actionlint.engine`               | `"actionlint"` \| `"arbitre"`    | `"actionlint"` | Linter to run on workflow files. It must be installed separately.                                                                                                                                                                            |
-| `actionlint.executable`           | `string`                         | `"actionlint"` | Path to the actionlint binary. Only used by the `actionlint` engine.                                                                                                                                                                         |
-| `actionlint.arbitreExecutable`    | `string`                         | `"arbitre"`    | Path to the arbitre binary. Only used by the `arbitre` engine.                                                                                                                                                                               |
-| `actionlint.runTrigger`           | `"onSave"` \| `"onType"`         | `"onType"`     | When to run the linter: on file save or on typing (with debounce).                                                                                                                                                                           |
-| `actionlint.debounceDelay`        | `number`                         | `300`          | Debounce delay in ms for `onType` trigger mode (50–5000).                                                                                                                                                                                    |
-| `actionlint.ignoreErrors`         | `string[]`                       | `[]`           | Regex patterns to ignore matching errors (maps to ignore flags of the selected engine).                                                                                                                                                      |
-| `actionlint.shellcheckExecutable` | `string`                         | `""`           | Path to `shellcheck` binary. Empty = auto-detect.                                                                                                                                                                                            |
-| `actionlint.pyflakesExecutable`   | `string`                         | `""`           | Path to `pyflakes` binary. Empty = auto-detect.                                                                                                                                                                                              |
-| `actionlint.additionalArgs`       | `string[]`                       | `[]`           | Additional arguments to pass to the selected engine, in its own syntax.                                                                                                                                                                      |
-| `actionlint.logLevel`             | `"off"` \| `"info"` \| `"debug"` | `"off"`        | Output channel logging verbosity.                                                                                                                                                                                                            |
-| `actionlint.ruleSeverities`       | `object`                         | `{}`           | Override diagnostic severity for specific rules. Keys are rule kinds (e.g. `syntax-check`, `credentials`) or, with arbitre, rule IDs (e.g. `unpinned-uses`), which take precedence. Values are `error`, `warning`, `information`, or `hint`. |
+| Setting                           | Type                                      | Default        | Description                                                                                                                                                                                                                                  |
+| --------------------------------- | ----------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `actionlint.enable`               | `boolean`                                 | `true`         | Enable or disable linting.                                                                                                                                                                                                                   |
+| `actionlint.engine`               | `"auto"` \| `"actionlint"` \| `"arbitre"` | `"auto"`       | Linter to run on workflow files. It must be installed separately. `"auto"` uses actionlint if it is installed, and otherwise arbitre.                                                                                                        |
+| `actionlint.executable`           | `string`                                  | `"actionlint"` | Path to the actionlint binary. With the `"auto"` engine, a custom path selects actionlint.                                                                                                                                                   |
+| `actionlint.arbitreExecutable`    | `string`                                  | `"arbitre"`    | Path to the arbitre binary.                                                                                                                                                                                                                  |
+| `actionlint.runTrigger`           | `"onSave"` \| `"onType"`                  | `"onType"`     | When to run the linter: on file save or on typing (with debounce).                                                                                                                                                                           |
+| `actionlint.debounceDelay`        | `number`                                  | `300`          | Debounce delay in ms for `onType` trigger mode (50–5000).                                                                                                                                                                                    |
+| `actionlint.ignoreErrors`         | `string[]`                                | `[]`           | Regex patterns to ignore matching errors (maps to ignore flags of the selected engine).                                                                                                                                                      |
+| `actionlint.shellcheckExecutable` | `string`                                  | `""`           | Path to `shellcheck` binary. Empty = auto-detect.                                                                                                                                                                                            |
+| `actionlint.pyflakesExecutable`   | `string`                                  | `""`           | Path to `pyflakes` binary. Empty = auto-detect.                                                                                                                                                                                              |
+| `actionlint.additionalArgs`       | `string[]`                                | `[]`           | Additional arguments to pass to the selected engine, in its own syntax.                                                                                                                                                                      |
+| `actionlint.logLevel`             | `"off"` \| `"info"` \| `"debug"`          | `"off"`        | Output channel logging verbosity.                                                                                                                                                                                                            |
+| `actionlint.ruleSeverities`       | `object`                                  | `{}`           | Override diagnostic severity for specific rules. Keys are rule kinds (e.g. `syntax-check`, `credentials`) or, with arbitre, rule IDs (e.g. `unpinned-uses`), which take precedence. Values are `error`, `warning`, `information`, or `hint`. |
 
 > **Note:** Settings marked as `restricted` (`engine`, `executable`,
 > `arbitreExecutable`, `shellcheckExecutable`, `pyflakesExecutable`,

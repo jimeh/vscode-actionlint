@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { getConfig } from "./config";
-import { ENGINES } from "./engines";
+import { EngineDetector } from "./engine-detector";
+import { ENGINES, notFoundMessage } from "./engines";
 import { ActionlintLinter } from "./linter";
 import { Logger } from "./logger";
 import { StatusBar } from "./status-bar";
@@ -12,6 +13,7 @@ import { findConfigFile, withoutLinks } from "./utils";
 export function activate(context: vscode.ExtensionContext): void {
   const logger = new Logger();
   const statusBar = new StatusBar();
+  const detector = new EngineDetector();
 
   // Register "show output" command used by status bar click.
   context.subscriptions.push(
@@ -25,11 +27,11 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       "actionlint.initConfig",
-      (folderUri?: string) => initConfig(logger, folderUri),
+      (folderUri?: string) => initConfig(logger, detector, folderUri),
     ),
   );
 
-  const linter = new ActionlintLinter(logger, statusBar);
+  const linter = new ActionlintLinter(logger, statusBar, undefined, detector);
 
   context.subscriptions.push(logger);
   context.subscriptions.push(statusBar);
@@ -47,19 +49,19 @@ export function activate(context: vscode.ExtensionContext): void {
  * above the workspace folder, shows where the file was created instead.
  *
  * @param logger    Extension logger instance.
+ * @param detector  Determines the engine for the folder.
  * @param folderUri Optional folder URI string (from tooltip command
  *                  links). When provided, the folder picker is
  *                  skipped.
  */
-async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
-  const config = getConfig();
-  const engine = ENGINES[config.engine];
-
+async function initConfig(
+  logger: Logger,
+  detector: EngineDetector,
+  folderUri?: string,
+): Promise<void> {
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) {
-    vscode.window.showWarningMessage(
-      `${engine.name}: No workspace folder open.`,
-    );
+    vscode.window.showWarningMessage("actionlint: No workspace folder open.");
     return;
   }
 
@@ -72,13 +74,15 @@ async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
       folders.length === 1
         ? folders[0]
         : await vscode.window.showWorkspaceFolderPick({
-            placeHolder: `Select workspace folder for ${engine.name} config`,
+            placeHolder: "Select workspace folder for the linter config",
           });
   }
   if (!folder) {
     return;
   }
 
+  const config = await detector.resolve(getConfig(), folder.uri.fsPath);
+  const engine = ENGINES[config.engine];
   const ghDir = path.join(folder.uri.fsPath, ".github");
 
   const existing = findConfigFile(folder.uri.fsPath, engine.configFileNames);
@@ -122,7 +126,12 @@ async function initConfig(logger: Logger, folderUri?: string): Promise<void> {
       );
     });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
+    const msg =
+      error instanceof Error && "code" in error && error.code === "ENOENT"
+        ? notFoundMessage(config)
+        : error instanceof Error
+          ? error.message
+          : String(error);
     logger.error(
       `Failed to run ${engine.name} ${engine.initArgs.join(" ")}: ${msg}`,
     );

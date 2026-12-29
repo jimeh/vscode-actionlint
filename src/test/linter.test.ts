@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { EngineDetector, type Probe } from "../engine-detector";
 import { ActionlintLinter } from "../linter";
 import type { RunResult } from "../runner";
 import { StatusBar } from "../status-bar";
@@ -85,6 +86,25 @@ function createGatedRunner(): {
   return { runner, calls };
 }
 
+/**
+ * Creates a linter that detects engines with `probe`. The default stands
+ * for a machine where actionlint is installed, so that results do not
+ * depend on the one running the tests.
+ */
+function createLinter(
+  logger: ReturnType<typeof createLogger>,
+  statusBar: StatusBar,
+  runner: RunActionlint,
+  probe: Probe = async () => true,
+): ActionlintLinter {
+  return new ActionlintLinter(
+    logger as any,
+    statusBar,
+    runner,
+    new EngineDetector(probe),
+  );
+}
+
 async function openFixture(name: string): Promise<vscode.TextDocument> {
   const uri = vscode.Uri.file(
     path.join(fixturesDir, ".github", "workflows", name),
@@ -114,6 +134,20 @@ async function drainCalls(
   }
 }
 
+/** Make a document the active editor. */
+async function activate(doc: vscode.TextDocument): Promise<void> {
+  // The output panel can open by itself in the test host. It then
+  // counts as the active editor until it is closed.
+  await vscode.commands.executeCommand("workbench.action.closePanel");
+  await vscode.window.showTextDocument(doc);
+  await waitFor(
+    () =>
+      vscode.window.activeTextEditor?.document.uri.toString() ===
+      doc.uri.toString(),
+    "Document should become active editor",
+  );
+}
+
 // ── Test Suites ─────────────────────────────────────────────────
 
 suite("ActionlintLinter — race condition", () => {
@@ -130,7 +164,7 @@ suite("ActionlintLinter — race condition", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     await drainCalls(calls);
 
@@ -174,7 +208,7 @@ suite("ActionlintLinter — race condition", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     await drainCalls(calls);
 
@@ -231,7 +265,7 @@ suite("ActionlintLinter — concurrent multi-file lint", () => {
 
       statusBar = new StatusBar();
       const logger = createLogger();
-      linter = new ActionlintLinter(logger as any, statusBar, runner);
+      linter = createLinter(logger, statusBar, runner);
 
       await drainCalls(calls);
 
@@ -295,7 +329,7 @@ suite("ActionlintLinter — diagnostics scoping", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const docA = await openFixture("valid.yml");
     const docB = await openFixture("invalid.yml");
@@ -346,7 +380,7 @@ suite("ActionlintLinter — status bar", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -363,7 +397,7 @@ suite("ActionlintLinter — status bar", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -381,7 +415,7 @@ suite("ActionlintLinter — status bar", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -395,33 +429,14 @@ suite("ActionlintLinter — status bar", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     await drainCalls(calls);
 
     const doc = await openFixture("valid.yml");
     await drainCalls(calls);
 
-    // Show the document to make it the active editor.
-    // In the test environment another panel (e.g. the task
-    // runner) can steal focus, so retry showTextDocument and
-    // use a longer timeout.
-    await vscode.window.showTextDocument(doc);
-    await waitFor(
-      () => {
-        if (
-          vscode.window.activeTextEditor?.document.uri.toString() ===
-          doc.uri.toString()
-        ) {
-          return true;
-        }
-        // Re-show in case something stole focus.
-        vscode.window.showTextDocument(doc);
-        return false;
-      },
-      "Document should become active editor",
-      5000,
-    );
+    await activate(doc);
 
     // Start a lint (don't await yet).
     const lintPromise = linter.lintDocument(doc);
@@ -445,11 +460,11 @@ suite("ActionlintLinter — status bar", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     // Open a workflow file first to ensure status bar is visible.
     const doc = await openFixture("valid.yml");
-    await vscode.window.showTextDocument(doc);
+    await activate(doc);
     await waitFor(
       () => statusBar.state !== "hidden",
       "Status bar should be visible for workflow file",
@@ -461,7 +476,7 @@ suite("ActionlintLinter — status bar", () => {
       language: "plaintext",
       content: "not a workflow",
     });
-    await vscode.window.showTextDocument(nonWorkflow);
+    await activate(nonWorkflow);
     await waitFor(
       () => statusBar.state === "hidden",
       "Status bar should hide for non-workflow file",
@@ -476,7 +491,7 @@ suite("ActionlintLinter — status bar", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -502,7 +517,7 @@ suite("ActionlintLinter — CWD fallback", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -534,7 +549,7 @@ suite("ActionlintLinter — CWD fallback", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
 
@@ -556,7 +571,7 @@ suite("ActionlintLinter — CWD fallback", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     // Create an untitled document (scheme = "untitled").
     const doc = await vscode.workspace.openTextDocument({
@@ -592,7 +607,7 @@ suite("ActionlintLinter — workspace trust", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -622,7 +637,7 @@ suite("ActionlintLinter — lifecycle", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     // Should not throw.
     linter.dispose();
@@ -633,7 +648,7 @@ suite("ActionlintLinter — lifecycle", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     linter.dispose();
     // Second dispose should be safe.
@@ -649,7 +664,7 @@ suite("ActionlintLinter — lifecycle", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     // Wait for constructor's lintOpenDocuments to register
     // a call, polling with a short interval.
@@ -680,7 +695,7 @@ suite("ActionlintLinter — lifecycle", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     await drainCalls(calls);
 
@@ -726,7 +741,7 @@ suite("ActionlintLinter — AbortController", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -810,7 +825,7 @@ suite("ActionlintLinter — config change", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     await drainCalls(calls);
 
@@ -866,10 +881,10 @@ suite("ActionlintLinter — disabled mode", () => {
     const runner = createMockRunner({ errors: [] });
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
-    await vscode.window.showTextDocument(doc);
+    await activate(doc);
     await linter.lintDocument(doc);
 
     assert.strictEqual(statusBar.state, "hidden");
@@ -895,7 +910,7 @@ suite("ActionlintLinter — onType trigger", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     await drainCalls(calls);
 
@@ -940,7 +955,7 @@ suite("ActionlintLinter — notInstalled persistence", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
 
@@ -976,7 +991,7 @@ suite("ActionlintLinter — notInstalled persistence", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
 
@@ -1015,10 +1030,10 @@ suite("ActionlintLinter — runner rejection", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
-    await vscode.window.showTextDocument(doc);
+    await activate(doc);
     // Should resolve without throwing.
     await linter.lintDocument(doc);
 
@@ -1054,7 +1069,7 @@ suite("ActionlintLinter — unexpected output warning", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
     await linter.lintDocument(doc);
@@ -1085,7 +1100,7 @@ suite("ActionlintLinter — unexpected output warning", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
 
@@ -1138,7 +1153,7 @@ suite("ActionlintLinter — unexpected output warning", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openFixture("valid.yml");
 
@@ -1176,10 +1191,10 @@ suite("ActionlintLinter — config file handling", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     const doc = await openConfigFixture();
-    await vscode.window.showTextDocument(doc);
+    await activate(doc);
     await waitFor(
       () => statusBar.state !== "hidden",
       "Status bar should be visible for config file",
@@ -1191,7 +1206,7 @@ suite("ActionlintLinter — config file handling", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     // Wait for any constructor-triggered lints to complete.
     await sleep(100);
@@ -1234,13 +1249,13 @@ suite("ActionlintLinter — config watcher cache invalidation", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     // Open a workflow and explicitly lint so the status bar is
     // in a known state, regardless of event ordering from prior
     // tests' teardowns (e.g. config change events arriving late).
     const doc = await openFixture("valid.yml");
-    await vscode.window.showTextDocument(doc);
+    await activate(doc);
     await waitFor(
       () => statusBar.state !== "hidden",
       "Status bar should be visible",
@@ -1266,12 +1281,12 @@ suite("ActionlintLinter — config watcher cache invalidation", () => {
 
     statusBar = new StatusBar();
     const logger = createLogger();
-    linter = new ActionlintLinter(logger as any, statusBar, runner);
+    linter = createLinter(logger, statusBar, runner);
 
     // Open a workflow and explicitly lint so the status bar is
     // in a known state, regardless of event ordering.
     const doc = await openFixture("valid.yml");
-    await vscode.window.showTextDocument(doc);
+    await activate(doc);
     await waitFor(
       () => statusBar.state !== "hidden",
       "Status bar should be visible",
@@ -1342,20 +1357,6 @@ suite("ActionlintLinter — engine failures", () => {
     return (statusBar as unknown as { item: vscode.StatusBarItem }).item.text;
   }
 
-  /** Make a document the active editor. */
-  async function activate(doc: vscode.TextDocument): Promise<void> {
-    // The output panel can open by itself in the test host. It then
-    // counts as the active editor until it is closed.
-    await vscode.commands.executeCommand("workbench.action.closePanel");
-    await vscode.window.showTextDocument(doc);
-    await waitFor(
-      () =>
-        vscode.window.activeTextEditor?.document.uri.toString() ===
-        doc.uri.toString(),
-      "Document should become active editor",
-    );
-  }
-
   /**
    * Runner whose outcome can be changed between lints. Files in
    * `failing` return that error, others return one finding.
@@ -1383,7 +1384,7 @@ suite("ActionlintLinter — engine failures", () => {
     const { runner, failing } = createSwitchableRunner();
     const doc = await openFixture("valid.yml");
     await activate(doc);
-    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    linter = createLinter(createLogger(), statusBar, runner);
     await linter.lintDocument(doc);
     assert.strictEqual(linter.getDiagnostics(doc.uri).length, 1);
 
@@ -1419,7 +1420,7 @@ suite("ActionlintLinter — engine failures", () => {
     const { runner, failing } = createSwitchableRunner();
     const docA = await openFixture("valid.yml");
     const docB = await openFixture("invalid.yml");
-    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    linter = createLinter(createLogger(), statusBar, runner);
 
     failing.set("valid.yml", failed).set("invalid.yml", failed);
     await linter.lintDocument(docA);
@@ -1454,7 +1455,7 @@ suite("ActionlintLinter — engine failures", () => {
     const docA = await openFixture("valid.yml");
     const docB = await openFixture("invalid.yml");
     await activate(docA);
-    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    linter = createLinter(createLogger(), statusBar, runner);
 
     failing.set("valid.yml", failed);
     await linter.lintDocument(docA);
@@ -1478,7 +1479,7 @@ suite("ActionlintLinter — engine failures", () => {
     const { runner, failing } = createSwitchableRunner();
     const doc = await openFixture("valid.yml");
     await activate(doc);
-    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    linter = createLinter(createLogger(), statusBar, runner);
 
     failing.set("valid.yml", { ...failed, failure: "notInstalled" });
     await linter.lintDocument(doc);
@@ -1511,7 +1512,7 @@ suite("ActionlintLinter — engine failures", () => {
   test("notifications do not render links from errors", async () => {
     const { runner, failing } = createSwitchableRunner();
     const doc = await openFixture("valid.yml");
-    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    linter = createLinter(createLogger(), statusBar, runner);
 
     failing.set("valid.yml", {
       ...failed,
@@ -1537,7 +1538,7 @@ suite("ActionlintLinter — engine failures", () => {
     } as vscode.TextDocument;
     const absolute = uri.fsPath.replaceAll("\\", "/");
     const runner = createMockRunner({ errors: [] });
-    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    linter = createLinter(createLogger(), statusBar, runner);
 
     const workspace = vscode.workspace as { getWorkspaceFolder: unknown };
     const original = workspace.getWorkspaceFolder;
@@ -1569,9 +1570,10 @@ suite("ActionlintLinter — engine failures", () => {
     const { runner, calls } = createGatedRunner();
     const doc = await openFixture("valid.yml");
     await activate(doc);
-    linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+    linter = createLinter(createLogger(), statusBar, runner);
 
     const pending = linter.lintDocument(doc);
+    await waitFor(() => calls.length > 0, "The lint should start");
     const call = at(calls, calls.length - 1);
     const signal = call.args[5];
     assert.strictEqual(signal?.aborted, false);
@@ -1593,7 +1595,7 @@ suite("ActionlintLinter — engine failures", () => {
       failing
         .set("valid.yml", { ...failed, failure })
         .set("invalid.yml", { ...failed, failure });
-      linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+      linter = createLinter(createLogger(), statusBar, runner);
       await linter.lintDocument(doc);
       assert.strictEqual(statusBar.state, failure);
       assert.deepStrictEqual(shown(boom), [`actionlint: ${boom}`]);
@@ -1637,6 +1639,153 @@ suite("ActionlintLinter — engine failures", () => {
     assert.strictEqual(statusText(), "$(check) arbitre");
   });
 
+  test("a config file shows failures of workflows in its folder", async () => {
+    const { runner, failing } = createSwitchableRunner();
+    const doc = await openFixture("valid.yml");
+    await activate(await openConfigFixture());
+    linter = createLinter(createLogger(), statusBar, runner);
+    await linter.lintDocument(doc);
+    assert.strictEqual(statusBar.state, "idle");
+
+    failing.set("valid.yml", failed);
+    await linter.lintDocument(doc);
+    assert.strictEqual(statusBar.state, "failed");
+
+    failing.clear();
+    await linter.lintDocument(doc);
+    assert.strictEqual(statusBar.state, "idle");
+  });
+
+  suite("auto engine", () => {
+    /** Probe for a machine where the named executables are installed. */
+    function createProbe(...installed: string[]) {
+      const machine = new Set(installed);
+      const probe: Probe = async (executable) => machine.has(executable);
+      return { probe, machine };
+    }
+
+    /** Runner that fails for executables missing from the machine. */
+    function createMachineRunner(machine: Set<string>) {
+      const engines: string[] = [];
+      const runner: RunActionlint = async (_content, _file, config) => {
+        engines.push(config.engine);
+        return machine.has(config.executable)
+          ? { errors: [makeError()] }
+          : { errors: [], failure: "notInstalled", executionError: boom };
+      };
+      return { runner, engines };
+    }
+
+    test("runs arbitre when actionlint is not installed", async () => {
+      const { probe, machine } = createProbe("arbitre");
+      const { runner } = createMachineRunner(machine);
+      const doc = await openFixture("valid.yml");
+      await activate(doc);
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusText(), "$(check) arbitre");
+      assert.strictEqual(
+        at(linter.getDiagnostics(doc.uri), 0).source,
+        "arbitre",
+      );
+    });
+
+    test("keeps the engine until its binary is gone", async () => {
+      const { probe, machine } = createProbe("arbitre");
+      const { runner, engines } = createMachineRunner(machine);
+      const doc = await openFixture("valid.yml");
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+
+      machine.add("actionlint");
+      await linter.lintDocument(doc);
+      assert.strictEqual(engines.at(-1), "arbitre");
+
+      machine.delete("arbitre");
+      await linter.lintDocument(doc);
+      assert.strictEqual(engines.at(-1), "arbitre");
+      assert.strictEqual(statusBar.state, "notInstalled");
+
+      await linter.lintDocument(doc);
+      assert.strictEqual(engines.at(-1), "actionlint");
+      assert.strictEqual(linter.getDiagnostics(doc.uri).length, 1);
+    });
+
+    test("reports a missing engine once and recovers", async () => {
+      const { probe, machine } = createProbe();
+      const { runner } = createMachineRunner(machine);
+      const doc = await openFixture("valid.yml");
+      await activate(doc);
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "notInstalled");
+      assert.strictEqual(shown(boom).length, 1);
+
+      machine.add("arbitre");
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusText(), "$(check) arbitre");
+    });
+
+    test("detects the engine for an active config file", async () => {
+      // Config files are not linted, so no lint determines the engine.
+      const { probe } = createProbe("arbitre");
+      await activate(await openConfigFixture());
+      const runner = createMockRunner({ errors: [] });
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      assert.strictEqual(statusBar.state, "hidden");
+      await waitFor(
+        () => statusText() === "$(check) arbitre",
+        "The status bar should show the detected engine",
+      );
+      assert.strictEqual(statusBar.state, "idle");
+    });
+
+    test("folders do not share engines or warnings", async () => {
+      const { probe, machine } = createProbe("arbitre");
+      const { runner } = createMachineRunner(machine);
+      const active = await openFixture("valid.yml");
+      await activate(active);
+      // A stub, since a real document would stay open.
+      const other = {
+        uri: vscode.Uri.file(
+          path.join(tmpDir, ".github", "workflows", "other.yml"),
+        ),
+        languageId: "yaml",
+        getText: () => "on: push\n",
+      } as vscode.TextDocument;
+      const missing = path.dirname(other.uri.fsPath);
+      linter = createLinter(
+        createLogger(),
+        statusBar,
+        (content, file, config, cwd, ...rest) =>
+          cwd === missing
+            ? Promise.resolve({ ...failed, failure: "notInstalled" })
+            : runner(content, file, config, cwd, ...rest),
+        async (executable, cwd) => cwd !== missing && probe(executable, cwd),
+      );
+      await linter.lintDocument(active);
+      await linter.lintDocument(other);
+      assert.deepStrictEqual(shown(boom), [`actionlint: ${boom}`]);
+      assert.strictEqual(statusText(), "$(check) arbitre");
+    });
+
+    test("a lint superseded during detection does not run", async () => {
+      let detected = (_: boolean): void => {};
+      const outcome = new Promise<boolean>((resolve) => (detected = resolve));
+      const runner = createMockRunner({ errors: [makeError()] });
+      const doc = await openFixture("valid.yml");
+      linter = createLinter(createLogger(), statusBar, runner, () => outcome);
+      const first = linter.lintDocument(doc);
+      const second = linter.lintDocument(doc);
+      detected(true);
+      await Promise.all([first, second]);
+      const calls = runner.calls.filter((call) => call[0] === doc.getText());
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(linter.getDiagnostics(doc.uri).length, 1);
+    });
+  });
+
   test("granting workspace trust re-lints open documents", async () => {
     const doc = await openFixture("valid.yml");
     const workspace = vscode.workspace as unknown as Record<string, unknown>;
@@ -1646,16 +1795,17 @@ suite("ActionlintLinter — engine failures", () => {
     // The test host starts trusted, so the real event never fires.
     workspace.onDidGrantWorkspaceTrust = granted.event;
     try {
-      linter = new ActionlintLinter(createLogger() as any, statusBar, runner);
+      linter = createLinter(createLogger(), statusBar, runner);
     } finally {
       workspace.onDidGrantWorkspaceTrust = original;
     }
+    await linter.lintDocument(doc);
     runner.calls.length = 0;
 
     granted.fire();
     granted.dispose();
-    assert.ok(
-      runner.calls.some((call) => call[0] === doc.getText()),
+    await waitFor(
+      () => runner.calls.some((call) => call[0] === doc.getText()),
       "Trust should re-lint the open workflow",
     );
   });

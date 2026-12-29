@@ -83,14 +83,16 @@
           "order": 2,
           "type": "string",
           "enum": [
+            "auto",
             "actionlint",
             "arbitre"
           ],
           "markdownEnumDescriptions": [
+            "Use actionlint if it is installed, and otherwise arbitre. Always uses actionlint when `#actionlint.executable#` is set to a custom path.",
             "Lint with [actionlint](https://github.com/rhysd/actionlint), using `#actionlint.executable#`.",
             "Lint with [arbitre](https://arbitre.jdx.dev), using `#actionlint.arbitreExecutable#`."
           ],
-          "default": "actionlint",
+          "default": "auto",
           "restricted": true,
           "description": "Linter to run on workflow files. It must be installed separately."
         },
@@ -99,14 +101,14 @@
           "type": "string",
           "default": "actionlint",
           "restricted": true,
-          "markdownDescription": "Path to the actionlint binary. Only used when `#actionlint.engine#` is `actionlint`."
+          "markdownDescription": "Path to the actionlint binary. Not used when `#actionlint.engine#` is `arbitre`. With `auto`, a custom path selects actionlint."
         },
         "actionlint.arbitreExecutable": {
           "order": 4,
           "type": "string",
           "default": "arbitre",
           "restricted": true,
-          "markdownDescription": "Path to the arbitre binary. Only used when `#actionlint.engine#` is `arbitre`."
+          "markdownDescription": "Path to the arbitre binary. Not used when `#actionlint.engine#` is `actionlint`."
         },
         "actionlint.runTrigger": {
           "order": 5,
