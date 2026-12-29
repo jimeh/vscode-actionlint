@@ -92,6 +92,13 @@ async function initConfig(
     return;
   }
 
+  if (config.detection === "notFound") {
+    const msg = notFoundMessage(config);
+    logger.error(msg);
+    vscode.window.showErrorMessage(`actionlint: ${msg}`);
+    return;
+  }
+
   // Ensure .github/workflows/ exists — the engine requires
   // it to recognize a repo as using GitHub Actions.
   try {

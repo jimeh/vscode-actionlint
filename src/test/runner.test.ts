@@ -643,6 +643,35 @@ suite("runActionlint — engine invocation", () => {
     });
   }
 
+  test("tells a broken binary from a failing linter", async () => {
+    // [exit code, mode, whether the binary is broken]
+    for (const [exitCode, mode, broken] of [
+      [126, 0o755, true],
+      [127, 0o755, true],
+      [1, 0o755, true], // without output, like a shim
+      [0, 0o644, true], // not executable
+      [3, 0o755, false],
+      [0, 0o755, false],
+    ] as const) {
+      const executable = writeFakeExecutable(
+        tmpDir,
+        `cat >/dev/null\nexit ${exitCode}`,
+      );
+      fs.chmodSync(executable, mode);
+      const result = await runActionlint(
+        "name: test",
+        filePath,
+        makeConfig({ executable }),
+        tmpDir,
+      );
+      assert.strictEqual(
+        result.brokenBinary ?? false,
+        broken,
+        `exit code ${exitCode}, mode ${mode.toString(8)}`,
+      );
+    }
+  });
+
   test("missing binary is notInstalled and names the setting", async () => {
     const result = await runActionlint(
       "name: test",

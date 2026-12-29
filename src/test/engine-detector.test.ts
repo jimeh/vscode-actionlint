@@ -141,7 +141,11 @@ suite("probeExecutable", () => {
   });
 
   test("asks for the version in the given directory", async () => {
-    const executable = writeFakeExecutable(dir, 'echo "$@" > args');
+    const executable = writeFakeExecutable(
+      dir,
+      // Reading stdin would hang if it stayed open.
+      'cat >/dev/null\necho "$@" > args',
+    );
     assert.strictEqual(await probeExecutable(executable, dir), true);
     assert.strictEqual(
       fs.readFileSync(path.join(dir, "args"), "utf8"),

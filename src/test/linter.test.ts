@@ -773,7 +773,7 @@ suite("ActionlintLinter — AbortController", () => {
 
       statusBar = new StatusBar();
       const logger = createLogger();
-      linter = new ActionlintLinter(logger as any, statusBar, wrappedRunner);
+      linter = createLinter(logger, statusBar, wrappedRunner);
 
       await drainCalls(calls);
       signals.length = 0;
@@ -1631,8 +1631,8 @@ suite("ActionlintLinter — engine failures", () => {
     await setGlobal("engine", "arbitre");
     // A config file is not linted, so only construction can update it.
     await activate(await openConfigFixture());
-    linter = new ActionlintLinter(
-      createLogger() as any,
+    linter = createLinter(
+      createLogger(),
       statusBar,
       createMockRunner({ errors: [] }),
     );
@@ -1720,7 +1720,7 @@ suite("ActionlintLinter — engine failures", () => {
       await linter.lintDocument(doc);
       await linter.lintDocument(doc);
       assert.strictEqual(statusBar.state, "notInstalled");
-      assert.strictEqual(shown(boom).length, 1);
+      assert.strictEqual(shown("Neither actionlint nor arbitre").length, 1);
 
       machine.add("arbitre");
       await linter.lintDocument(doc);
@@ -1758,16 +1758,150 @@ suite("ActionlintLinter — engine failures", () => {
       linter = createLinter(
         createLogger(),
         statusBar,
-        (content, file, config, cwd, ...rest) =>
-          cwd === missing
-            ? Promise.resolve({ ...failed, failure: "notInstalled" })
-            : runner(content, file, config, cwd, ...rest),
+        runner,
         async (executable, cwd) => cwd !== missing && probe(executable, cwd),
       );
       await linter.lintDocument(active);
       await linter.lintDocument(other);
-      assert.deepStrictEqual(shown(boom), [`actionlint: ${boom}`]);
+      assert.strictEqual(shown("Neither actionlint nor arbitre").length, 1);
       assert.strictEqual(statusText(), "$(check) arbitre");
+    });
+
+    test("reports inactive shims as missing, then finds arbitre", async () => {
+      // Uses the real detector and runner.
+      const writeShim = (name: string, body: string) =>
+        fs.writeFileSync(path.join(tmpDir, name), `#!/bin/sh\n${body}\n`, {
+          mode: 0o755,
+        });
+      const inactive = 'echo "No version is set for shim" >&2\nexit 1';
+      writeShim("actionlint", inactive);
+      writeShim("arbitre", inactive);
+      const doc = await openFixture("valid.yml");
+      await activate(doc);
+      const logger = createLogger();
+      const originalPath = process.env.PATH;
+      process.env.PATH = [tmpDir, "/usr/bin", "/bin"].join(path.delimiter);
+      try {
+        linter = new ActionlintLinter(logger as any, statusBar);
+        await linter.lintDocument(doc);
+        assert.strictEqual(statusBar.state, "notInstalled");
+        assert.match(at(logger.errors, 0), /^Neither actionlint nor arbitre/);
+
+        writeShim("arbitre", "cat >/dev/null\necho '[]'");
+        await linter.lintDocument(doc);
+        assert.strictEqual(statusText(), "$(check) arbitre");
+      } finally {
+        process.env.PATH = originalPath;
+      }
+    });
+
+    test("a config file does not hide that no engine is installed", async () => {
+      await activate(await openConfigFixture());
+      const { probe } = createProbe();
+      const runner = createMockRunner({ errors: [] });
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await waitFor(
+        () => statusBar.state === "notInstalled",
+        "The status bar should report the missing engine",
+      );
+      assert.strictEqual(runner.calls.length, 0);
+    });
+
+    test("looks for another engine when the binary breaks", async () => {
+      const { probe, machine } = createProbe("actionlint", "arbitre");
+      const doc = await openFixture("valid.yml");
+      const engines: string[] = [];
+      const runner: RunActionlint = async (_content, _file, config) => {
+        engines.push(config.engine);
+        return config.engine === "actionlint"
+          ? { ...failed, brokenBinary: !machine.has("actionlint") }
+          : { errors: [] };
+      };
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+      // A failure of the linter itself is no reason to switch.
+      machine.add("actionlint");
+      await linter.lintDocument(doc);
+      assert.strictEqual(engines.at(-1), "actionlint");
+
+      machine.delete("actionlint");
+      await linter.lintDocument(doc);
+      await linter.lintDocument(doc);
+      assert.strictEqual(engines.at(-1), "arbitre");
+    });
+
+    test("changing a setting detects the engine again", async () => {
+      const { probe, machine } = createProbe("arbitre");
+      const { runner, engines } = createMachineRunner(machine);
+      const doc = await openFixture("valid.yml");
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+      assert.strictEqual(engines.at(-1), "arbitre");
+
+      machine.add("actionlint");
+      await setGlobal("debounceDelay", 301);
+      await waitFor(
+        () => engines.at(-1) === "actionlint",
+        "The newly installed actionlint should be used",
+      );
+    });
+
+    test("a late result of a replaced engine is not applied", async () => {
+      const { probe, machine } = createProbe("actionlint", "arbitre");
+      const broken: RunResult = {
+        errors: [],
+        brokenBinary: true,
+        warning: boom,
+      };
+      const slow = await openFixture("invalid.yml");
+      const doc = await openFixture("valid.yml");
+      await activate(doc);
+      let finishSlow: ((result: RunResult) => void) | undefined;
+      const runner: RunActionlint = (_content, file, config) => {
+        if (config.engine === "arbitre") {
+          return Promise.resolve({ errors: [makeError()] });
+        }
+        return path.basename(file) === "invalid.yml"
+          ? new Promise((resolve) => (finishSlow = resolve))
+          : Promise.resolve(broken);
+      };
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      const pending = linter.lintDocument(slow);
+      await waitFor(() => finishSlow !== undefined, "The lint should start");
+
+      machine.delete("actionlint");
+      await linter.lintDocument(doc);
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusText(), "$(check) arbitre");
+      const notified = shown(boom).length;
+
+      finishSlow?.(broken);
+      await pending;
+      assert.strictEqual(statusText(), "$(check) arbitre");
+      assert.strictEqual(shown(boom).length, notified);
+      assert.strictEqual(
+        at(linter.getDiagnostics(slow.uri), 0).source,
+        "arbitre",
+        "The document should be linted by the new engine",
+      );
+    });
+
+    test("detection does not hide a running lint", async () => {
+      let detected = (_: boolean): void => {};
+      const outcome = new Promise<boolean>((resolve) => (detected = resolve));
+      const { runner, calls } = createGatedRunner();
+      const doc = await openFixture("valid.yml");
+      await activate(doc);
+      linter = createLinter(createLogger(), statusBar, runner, () => outcome);
+      const pending = linter.lintDocument(doc);
+      detected(true);
+      await waitFor(() => calls.length > 0, "The lint should start");
+      // Lets everything that waits for the detection continue.
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.strictEqual(statusBar.state, "running");
+      calls.forEach((call) => call.resolve({ errors: [] }));
+      await pending;
+      assert.strictEqual(statusBar.state, "idle");
     });
 
     test("a lint superseded during detection does not run", async () => {

@@ -20,9 +20,15 @@ export function probeExecutable(
   cwd: string,
 ): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
-    execFile(executable, ["--version"], { cwd, timeout: 10_000 }, (error) =>
-      resolve(!error),
+    const proc = execFile(
+      executable,
+      ["--version"],
+      { cwd, timeout: 10_000 },
+      (error) => resolve(!error),
     );
+    // Wrappers can wait for input before they start the linter.
+    proc.stdin?.on("error", () => {});
+    proc.stdin?.end();
     // execFile throws for paths it cannot start at all, e.g. an empty one.
   }).catch(() => false);
 }

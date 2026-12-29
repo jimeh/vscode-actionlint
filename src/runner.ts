@@ -10,6 +10,8 @@ export interface RunResult {
   executionError?: string;
   /** What kind of failure `executionError` describes. */
   failure?: "notInstalled" | "failed";
+  /** Whether the executable itself failed to run, not the linter. */
+  brokenBinary?: boolean;
   /** Non-fatal warning (e.g. exit code 1 with no parseable output). */
   warning?: string;
   /** The executable that was invoked. */
@@ -146,6 +148,7 @@ export function runActionlint(
             {
               errors: [],
               failure: "failed",
+              brokenBinary: true,
               executionError:
                 `${engine.name} execution failed (${error.code}): ` +
                 (error.message || "unknown error"),
@@ -167,6 +170,8 @@ export function runActionlint(
             {
               errors: [],
               failure: "failed",
+              // Shells and shims use these for commands they cannot run.
+              brokenBinary: exitCode === 126 || exitCode === 127,
               executionError:
                 `${engine.name} exited with code ${exitCode}: ` +
                 (stderr || stdout || "unknown error"),
@@ -184,6 +189,7 @@ export function runActionlint(
               done(
                 {
                   errors: [],
+                  brokenBinary: true,
                   warning:
                     `Unexpected output from ${engine.name} ` +
                     "(exit code 1 but no errors in output). " +
@@ -246,6 +252,7 @@ export function runActionlint(
     // empty executable path.
     errors: [],
     failure: "failed",
+    brokenBinary: true,
     executionError:
       `${ENGINES[config.engine].name} could not be started: ` +
       (error instanceof Error ? error.message : String(error)),

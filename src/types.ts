@@ -72,5 +72,5 @@ export interface ActionlintConfig extends CommonSettings {
   detection?: EngineDetection;
 }
 
-/** With "notFound", the engine is only a stand-in for reporting that. */
+/** With "notFound", no engine can run and `engine` is only a stand-in. */
 export type EngineDetection = "found" | "notFound";
