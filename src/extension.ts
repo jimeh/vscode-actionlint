@@ -9,7 +9,7 @@ import { ActionlintLinter } from "./linter";
 import { Logger } from "./logger";
 import { StatusBar } from "./status-bar";
 import type { ActionlintConfig } from "./types";
-import { findConfigFile, withoutLinks } from "./utils";
+import { findConfigFile, showNotification, withoutLinks } from "./utils";
 
 export function activate(context: vscode.ExtensionContext): void {
   const logger = new Logger();
@@ -142,7 +142,9 @@ async function createConfig(
   if (config.detection?.found === false) {
     const msg = notFoundMessage(config);
     logger.error(msg);
-    vscode.window.showErrorMessage(`actionlint: ${msg}`);
+    // Lints of open workflows can report the same check. With the same
+    // text and action, only one notification stays visible.
+    showNotification(logger, "error", `${engine.name}: ${msg}`);
     return undefined;
   }
 
@@ -166,7 +168,7 @@ async function createConfig(
   let output: string;
   try {
     output = await new Promise<string>((resolve, reject) => {
-      execFile(
+      const proc = execFile(
         executable,
         engine.initArgs,
         { cwd: folder.uri.fsPath, timeout: 10_000 },
@@ -178,6 +180,9 @@ async function createConfig(
           }
         },
       );
+      // Wrappers can wait for input before they start the linter.
+      proc.stdin?.on("error", () => {});
+      proc.stdin?.end();
     });
   } catch (error: unknown) {
     const msg =

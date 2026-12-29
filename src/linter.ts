@@ -25,7 +25,7 @@ import {
   isConfigFile,
   isWorkflowFile,
   normalizePath,
-  withoutLinks,
+  showNotification,
 } from "./utils";
 
 /** Debounced function type with cancel capability. */
@@ -44,7 +44,7 @@ type DocState = {
   debounce?: DebouncedFn;
   /** Set when the latest lint failed. */
   failure?: LintFailure;
-  /** Whether the running lint waits for the check for engines. */
+  /** Whether the newest lint waits for the check for engines. */
   awaitingEngine?: boolean;
 };
 
@@ -119,10 +119,11 @@ export class ActionlintLinter implements vscode.Disposable {
   private _configStatusCache?: WorkspaceConfigStatus[];
 
   /**
-   * Messages the user was notified of, by engine, executable and message.
-   * Kept until a lint succeeds and no document has the failure anymore.
+   * Failures the user was notified of, by working directory. Kept while a
+   * document has them, and otherwise until the directory's next successful
+   * lint or different failure.
    */
-  private notified = new Map<string, string>();
+  private notified = new Map<string, Map<string, string>>();
 
   constructor(
     logger: Logger,
@@ -359,33 +360,36 @@ export class ActionlintLinter implements vscode.Disposable {
     );
   }
 
-  /**
-   * Show a failure as a notification with a "Show Output" action, unless
-   * the user already knows about it.
-   */
+  /** Notify of a failure, unless the user already knows about it. */
   private notify(
     level: "error" | "warning",
     config: ActionlintConfig,
-    message: string,
+    { message, cwd }: LintFailure,
   ): void {
     const key = [config.engine, config.executable, message].join("\n");
-    if (this.notified.has(key)) {
-      return;
+    const known = [...this.notified.values()].some((keys) => keys.has(key));
+    this.forgetSolvedFailures(cwd);
+    const keys = this.notified.get(cwd) ?? new Map<string, string>();
+    this.notified.set(cwd, keys.set(key, message));
+    if (!known) {
+      showNotification(this.logger, level, `${config.engine}: ${message}`);
     }
-    this.notified.set(key, message);
-    const show =
-      level === "error"
-        ? vscode.window.showErrorMessage
-        : vscode.window.showWarningMessage;
-    const text = withoutLinks(`${config.engine}: ${message}`);
-    void Promise.resolve(show(text, "Show Output")).then(
-      (choice) => {
-        if (choice === "Show Output") {
-          this.logger.show();
-        }
-      },
-      () => {},
-    );
+  }
+
+  /** Forget a directory's failures that no document has anymore. */
+  private forgetSolvedFailures(cwd: string): void {
+    const current = new Set<string>();
+    for (const { failure } of this.docs.values()) {
+      if (failure?.cwd === cwd) {
+        current.add(failure.message);
+      }
+    }
+    const keys = this.notified.get(cwd);
+    for (const [key, message] of keys ?? []) {
+      if (!current.has(message)) {
+        keys?.delete(key);
+      }
+    }
   }
 
   /** Show the state of a document in the status bar. */
@@ -420,14 +424,19 @@ export class ActionlintLinter implements vscode.Disposable {
   /**
    * Why a document could not be linted. Config files are not linted
    * themselves, so they have the failure of a workflow in their directory.
+   * Nor are other versions of a file, such as the `git:` side of a diff,
+   * but only problems with the engine itself concern those.
    */
   private failureOf(
     document: vscode.TextDocument,
     cwd: string,
   ): LintFailure | undefined {
-    if (isConfigFile(document, ALL_CONFIG_FILE_NAMES)) {
-      return [...this.docs.values()].find((s) => s.failure?.cwd === cwd)
-        ?.failure;
+    const isConfig = isConfigFile(document, ALL_CONFIG_FILE_NAMES);
+    if (isConfig || document.uri.scheme !== "file") {
+      return [...this.docs.values()].find(
+        ({ failure }) =>
+          failure?.cwd === cwd && (isConfig || failure.kind !== "failed"),
+      )?.failure;
     }
     return this.docs.get(document.uri.toString())?.failure;
   }
@@ -517,13 +526,13 @@ export class ActionlintLinter implements vscode.Disposable {
       this.diagnostics.set(document.uri, []);
       const kind = isError ? (result.failure ?? "failed") : "unexpectedOutput";
       state.failure = { kind, message, cwd };
-      this.notify(isError ? "error" : "warning", config, message);
+      this.notify(isError ? "error" : "warning", config, state.failure);
       this.updateStatusBar(document);
       return;
     }
 
     state.failure = undefined;
-    this.forgetSolvedFailures();
+    this.forgetSolvedFailures(cwd);
     const diags = toDiagnostics(
       result.errors,
       config.ruleSeverities,
@@ -538,18 +547,6 @@ export class ActionlintLinter implements vscode.Disposable {
         `${filePath}: ${diags.length} ` +
           `issue${diags.length !== 1 ? "s" : ""}`,
       );
-    }
-  }
-
-  /** Notify again of failures that no document has anymore. */
-  private forgetSolvedFailures(): void {
-    const current = new Set(
-      [...this.docs.values()].map((state) => state.failure?.message),
-    );
-    for (const [key, message] of this.notified) {
-      if (!current.has(message)) {
-        this.notified.delete(key);
-      }
     }
   }
 
@@ -646,13 +643,14 @@ export class ActionlintLinter implements vscode.Disposable {
     const content = document.getText();
 
     config ??= this.detector.known(settings, cwd);
+    state.awaitingEngine = config === undefined;
     if (!config) {
-      state.awaitingEngine = true;
       config = await this.detector.resolve(settings, cwd);
-      state.awaitingEngine = false;
       if (signal.aborted) {
+        // The state belongs to a newer lint.
         return undefined;
       }
+      state.awaitingEngine = false;
     }
 
     const engine = ENGINES[config.engine];

@@ -651,6 +651,14 @@ suite("runActionlint — engine invocation", () => {
       [1, 0o755, true], // without output, like a shim
       [0, 0o644, true], // not executable
       ["$(kill -KILL $$)", 0o755, true],
+      ["$(echo 'No version is set' >&3; echo 1)", 0o755, true],
+      ["$(echo '{}' >&3; echo 1)", 0o755, true],
+      [
+        `$(echo '[{"message":"m","line":1,"column":1}]' >&3; echo 1)`,
+        0o755,
+        false,
+      ],
+      ["$(echo 'not findings' >&3; echo 0)", 0o755, false],
       [3, 0o755, false],
       [0, 0o755, false],
       // More output than the runner accepts.

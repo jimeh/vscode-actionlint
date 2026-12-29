@@ -185,6 +185,10 @@ export function runActionlint(
           return;
         }
 
+        // Shims that cannot run the linter also exit with code 1, but
+        // without findings.
+        const brokenBinary = exitCode === 1;
+
         // Parse JSON output.
         try {
           const output = stdout.trim();
@@ -193,7 +197,7 @@ export function runActionlint(
               done(
                 {
                   errors: [],
-                  brokenBinary: true,
+                  brokenBinary,
                   warning:
                     `Unexpected output from ${engine.name} ` +
                     "(exit code 1 but no errors in output). " +
@@ -215,6 +219,7 @@ export function runActionlint(
               {
                 errors: [],
                 failure: "failed",
+                brokenBinary,
                 executionError: `${engine.name} returned unexpected output format`,
               },
               { exitCode, stderr },
@@ -231,6 +236,7 @@ export function runActionlint(
             {
               errors: [],
               failure: "failed",
+              brokenBinary,
               executionError: `Failed to parse ${engine.name} output: ${preview}`,
             },
             { exitCode, stderr },

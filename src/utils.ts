@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type * as vscode from "vscode";
+import * as vscode from "vscode";
+import type { Logger } from "./logger";
 
 /**
  * Normalize Windows backslashes to forward slashes.
@@ -78,6 +79,29 @@ export function findConfigFile(
  */
 export function withoutLinks(text: string): string {
   return text.replaceAll("](", "] (");
+}
+
+/**
+ * Show an error or warning with a "Show Output" action. VS Code replaces a
+ * visible notification with the same text and actions.
+ */
+export function showNotification(
+  logger: Pick<Logger, "show">,
+  level: "error" | "warning",
+  message: string,
+): void {
+  const show =
+    level === "error"
+      ? vscode.window.showErrorMessage
+      : vscode.window.showWarningMessage;
+  void Promise.resolve(show(withoutLinks(message), "Show Output")).then(
+    (choice) => {
+      if (choice === "Show Output") {
+        logger.show();
+      }
+    },
+    () => {},
+  );
 }
 
 /**

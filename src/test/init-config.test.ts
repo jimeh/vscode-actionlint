@@ -340,14 +340,26 @@ suite("initConfig — arbitre", () => {
     await waitForEditor(path.join(".github", "arbitre.yaml"));
   });
 
-  test("auto looks for another engine when the chosen one is gone", async () => {
+  /**
+   * Run `fn` with `auto`, and only the linters it writes on `PATH`. The
+   * extension uses a fake actionlint at first, whose init fails.
+   */
+  async function withFakePath(
+    fn: (tools: {
+      write(name: string, body: string): void;
+      remove(name: string): void;
+      init(): Thenable<unknown>;
+    }) => Promise<void>,
+  ): Promise<void> {
     fs.renameSync(configPath, configBak);
     const write = (name: string, body: string) =>
       fs.writeFileSync(path.join(tmpDir, name), `#!/bin/sh\n${body}\n`, {
         mode: 0o755,
       });
-    const count = path.join(tmpDir, "inits");
-    write("actionlint", `[ "$1" != -init-config ] || echo x >> "${count}"`);
+    write(
+      "actionlint",
+      '[ "$1" != -init-config ] || { echo "init failed" >&2; exit 3; }',
+    );
     const originalPath = process.env.PATH;
     process.env.PATH = [tmpDir, "/usr/bin", "/bin"].join(path.delimiter);
     const init = () =>
@@ -365,18 +377,67 @@ suite("initConfig — arbitre", () => {
         );
       }
       await init();
-      assert.ok(fs.existsSync(count), "actionlint should be chosen first");
-
-      fs.rmSync(path.join(tmpDir, "actionlint"));
-      write(
-        "arbitre",
-        '[ "$1" != --init-config ] || echo "rules: {}" > .github/arbitre.yaml',
+      assert.ok(
+        notifications.messages.some((m) => m.includes("init failed")),
+        `actionlint should be chosen: ${JSON.stringify(notifications.messages)}`,
       );
-      await init();
-      assert.ok(fs.existsSync(arbitreConfig));
+      notifications.messages.length = 0;
+      notifications.actions.length = 0;
+      await fn({
+        write,
+        remove: (name) => fs.rmSync(path.join(tmpDir, name)),
+        init,
+      });
     } finally {
       process.env.PATH = originalPath;
     }
+  }
+
+  test("auto keeps an engine that runs when its init fails", async () => {
+    await withFakePath(async ({ write, init }) => {
+      write("arbitre", `echo "$@" >> "$0.args"`);
+      await init();
+      assert.strictEqual(
+        notifications.messages.filter((m) => m.includes("init failed")).length,
+        1,
+      );
+      assert.ok(!fs.existsSync(path.join(tmpDir, "arbitre.args")));
+    });
+  });
+
+  test("auto looks for another engine when the chosen one is gone", async () => {
+    await withFakePath(async ({ write, remove, init }) => {
+      remove("actionlint");
+      write(
+        "arbitre",
+        // Reading stdin would hang if it stayed open.
+        "cat >/dev/null\n" +
+          '[ "$1" != --init-config ] || ' +
+          'echo "rules: {}" > .github/arbitre.yaml',
+      );
+      await init();
+      assert.ok(fs.existsSync(arbitreConfig));
+    });
+  });
+
+  test("auto reports once that no engine is left", async () => {
+    await vscode.workspace.openTextDocument(
+      path.join(workflowsDir, "valid.yml"),
+    );
+    await withFakePath(async ({ remove, init }) => {
+      remove("actionlint");
+      await init();
+      // Lints of open workflows can report it as well. VS Code only shows
+      // one of several notifications with the same text and actions.
+      const { messages, actions } = notifications;
+      const reports = messages.flatMap((message, i) =>
+        message.includes("Neither")
+          ? [JSON.stringify([message, actions[i]])]
+          : [],
+      );
+      assert.strictEqual(new Set(reports).size, 1, reports.join("\n"));
+      assert.ok(!messages.some((m) => m.includes("Failed to initialize")));
+    });
   });
 
   test("shows where a file above the workspace folder was created", async () => {

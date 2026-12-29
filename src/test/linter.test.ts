@@ -143,6 +143,27 @@ function createDocument(dir: string, name: string): vscode.TextDocument {
   } as vscode.TextDocument;
 }
 
+/** Replace the open documents while `fn` runs. */
+async function withOpenDocuments(
+  docs: readonly vscode.TextDocument[],
+  fn: () => Promise<void>,
+): Promise<void> {
+  const original = Object.getOwnPropertyDescriptor(
+    vscode.workspace,
+    "textDocuments",
+  );
+  assert.ok(original);
+  Object.defineProperty(vscode.workspace, "textDocuments", {
+    ...original,
+    get: () => docs,
+  });
+  try {
+    await fn();
+  } finally {
+    Object.defineProperty(vscode.workspace, "textDocuments", original);
+  }
+}
+
 /** Make a document the active editor. */
 async function activate(doc: vscode.TextDocument): Promise<void> {
   // The output panel can open by itself in the test host. It then
@@ -1482,6 +1503,37 @@ suite("ActionlintLinter — engine failures", () => {
     assert.strictEqual(statusBar.state, "unexpectedOutput");
   });
 
+  test("other versions of a file show a broken engine", async () => {
+    const { runner, failing } = createSwitchableRunner();
+    const doc = await openFixture("valid.yml");
+    // Stands for the `git:` side of a diff, which is not linted.
+    const provider = vscode.workspace.registerTextDocumentContentProvider(
+      "test-version",
+      { provideTextDocumentContent: () => "on: push\n" },
+    );
+    try {
+      await activate(
+        await vscode.workspace.openTextDocument(
+          doc.uri.with({ scheme: "test-version" }),
+        ),
+      );
+      linter = createLinter(createLogger(), statusBar, runner);
+      failing.set("valid.yml", { ...failed, failure: "notInstalled" });
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "notInstalled");
+
+      // Says nothing about this version.
+      failing.set("valid.yml", failed);
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "idle");
+    } finally {
+      await vscode.commands.executeCommand(
+        "workbench.action.closeActiveEditor",
+      );
+      provider.dispose();
+    }
+  });
+
   test("closing a document does not repeat its notification", async () => {
     const workspace = vscode.workspace as unknown as Record<string, unknown>;
     const original = workspace.onDidCloseTextDocument;
@@ -1489,17 +1541,24 @@ suite("ActionlintLinter — engine failures", () => {
     // VS Code only reports real documents as closed after a while.
     workspace.onDidCloseTextDocument = closed.event;
     try {
-      const runner = createMockRunner({ ...failed, failure: "notInstalled" });
+      const runner: RunActionlint = async (_content, file) =>
+        file.endsWith("ok.yml")
+          ? { errors: [makeError()] }
+          : { ...failed, failure: "notInstalled" };
       linter = createLinter(createLogger(), statusBar, runner);
     } finally {
       workspace.onDidCloseTextDocument = original;
     }
-    for (const name of ["a.yml", "b.yml"]) {
+    const other = createDocument(path.join(tmpDir, "other"), "ok.yml");
+    for (const name of ["a.yml", "b.yml", "c.yml"]) {
       const doc = createDocument(tmpDir, name);
       await linter.lintDocument(doc);
       for (const open of [doc, ...vscode.workspace.textDocuments]) {
         closed.fire(open);
       }
+      // A success elsewhere says nothing about this directory.
+      await linter.lintDocument(other);
+      assert.strictEqual(linter.getDiagnostics(other.uri).length, 1);
     }
     closed.dispose();
     assert.strictEqual(shown(boom).length, 1);
@@ -1911,16 +1970,7 @@ suite("ActionlintLinter — engine failures", () => {
         }
       };
       const logger = createLogger();
-      const original = Object.getOwnPropertyDescriptor(
-        vscode.workspace,
-        "textDocuments",
-      );
-      assert.ok(original);
-      Object.defineProperty(vscode.workspace, "textDocuments", {
-        ...original,
-        get: () => docs,
-      });
-      try {
+      await withOpenDocuments(docs, async () => {
         linter = createLinter(logger, statusBar, runner, probe);
         await settle();
         // Other than these documents, the active editor can cause a check.
@@ -1934,9 +1984,7 @@ suite("ActionlintLinter — engine failures", () => {
         // At most one run per document and check.
         assert.ok(runs <= docs.length * (lints + 1), `Got ${runs} runs`);
         assert.ok(runs > lints, "Other documents should be linted too");
-      } finally {
-        Object.defineProperty(vscode.workspace, "textDocuments", original);
-      }
+      });
       assert.deepStrictEqual(
         logger.errors.filter((e) => !e.startsWith("Neither")),
         [],
@@ -2048,6 +2096,62 @@ suite("ActionlintLinter — engine failures", () => {
       );
       assert.strictEqual(statusText(), "$(check) arbitre");
       assert.strictEqual(shown(boom).length, 1);
+    });
+
+    test("a new engine replaces results of a document that moved", async () => {
+      // Its folder was removed from the workspace, which left it to the
+      // folder around that, while the check for the removed one still ran.
+      const outer = path.join(tmpDir, "outer");
+      const inner = path.join(outer, "inner");
+      const doc = createDocument(outer, "a.yml");
+      const moved = createDocument(inner, "b.yml");
+      const installed = new Set(["actionlint"]);
+      let finishInner = (_: boolean): void => {};
+      const innerCheck = new Promise<boolean>((r) => (finishInner = r));
+      const probe: Probe = async (executable, cwd) =>
+        cwd === inner ? innerCheck : installed.has(executable);
+      const runner: RunActionlint = async (_content, _file, config) =>
+        installed.has(config.executable)
+          ? { errors: [makeError()] }
+          : { errors: [], failure: "notInstalled", executionError: boom };
+      const workspace = vscode.workspace as unknown as Record<string, unknown>;
+      const original = workspace.getWorkspaceFolder;
+      let removed = false;
+      workspace.getWorkspaceFolder = (uri: vscode.Uri) => {
+        const dir =
+          !removed && uri.fsPath.startsWith(inner)
+            ? inner
+            : uri.fsPath.startsWith(outer)
+              ? outer
+              : tmpDir;
+        return { uri: vscode.Uri.file(dir), name: "test", index: 0 };
+      };
+      const source = () => linter.getDiagnostics(moved.uri)[0]?.source;
+      try {
+        await withOpenDocuments([doc, moved], async () => {
+          linter = createLinter(createLogger(), statusBar, runner, probe);
+          await linter.lintDocument(doc);
+          const superseded = linter.lintDocument(moved);
+          removed = true;
+          // What the listener for workspace folders does.
+          await linter.lintDocument(moved);
+          assert.strictEqual(source(), "actionlint");
+
+          installed.clear();
+          installed.add("arbitre");
+          await linter.lintDocument(doc);
+          await linter.lintDocument(doc);
+          await waitFor(
+            () => source() === "arbitre",
+            "The document should not keep actionlint's findings",
+          );
+          finishInner(true);
+          await superseded;
+          assert.strictEqual(source(), "arbitre");
+        });
+      } finally {
+        workspace.getWorkspaceFolder = original;
+      }
     });
 
     test("a broken engine stays visible when a setting changes", async () => {

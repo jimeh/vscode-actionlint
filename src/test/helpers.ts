@@ -105,9 +105,12 @@ type MessageFunction =
  */
 export function captureNotifications(): {
   messages: string[];
+  /** Actions of each message. */
+  actions: unknown[][];
   restore(): void;
 } {
   const messages: string[] = [];
+  const actions: unknown[][] = [];
   const names: MessageFunction[] = [
     "showErrorMessage",
     "showWarningMessage",
@@ -116,13 +119,15 @@ export function captureNotifications(): {
   const window = vscode.window as unknown as Record<string, unknown>;
   const originals = names.map((name) => window[name]);
   for (const name of names) {
-    window[name] = (message: string) => {
+    window[name] = (message: string, ...items: unknown[]) => {
       messages.push(message);
+      actions.push(items);
       return Promise.resolve(undefined);
     };
   }
   return {
     messages,
+    actions,
     restore() {
       names.forEach((name, i) => {
         window[name] = originals[i];
