@@ -69,10 +69,7 @@ export interface ActionlintConfig extends CommonSettings {
   detection?: EngineDetection;
 }
 
-/**
- * Outcome of checking for an engine that runs. Compare by reference to tell
- * whether something belongs to the current outcome for a directory.
- */
+/** Outcome of checking for an engine that runs. */
 export interface EngineDetection {
   readonly engine: EngineId;
   /** When false, no engine runs and `engine` is only a stand-in. */

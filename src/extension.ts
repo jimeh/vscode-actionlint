@@ -82,12 +82,49 @@ async function initConfig(
     return;
   }
 
+  const cwd = folder.uri.fsPath;
+  const config = await resolveEngine(detector, cwd);
+  const failure = await createConfig(logger, folder, config);
+  if (!failure) {
+    return;
+  }
+  if (config.detection?.found) {
+    // The engine may be gone since it was chosen. Look for another one,
+    // but report the failure if this one still runs.
+    detector.invalidate(cwd);
+    const next = await resolveEngine(detector, cwd);
+    if (next.engine !== config.engine || !next.detection?.found) {
+      (await createConfig(logger, folder, next))?.report();
+      return;
+    }
+  }
+  failure.report();
+}
+
+/** Determine the engine for a directory with the current settings. */
+async function resolveEngine(
+  detector: EngineDetector,
+  cwd: string,
+): Promise<ActionlintConfig> {
   // Settings that change during the check make its outcome obsolete.
   let config: ActionlintConfig | undefined;
   while (!config) {
-    await detector.resolve(getConfig(), folder.uri.fsPath);
-    config = detector.latest(getConfig(), folder.uri.fsPath);
+    await detector.resolve(getConfig(), cwd);
+    config = detector.latest(getConfig(), cwd);
   }
+  return config;
+}
+
+/**
+ * Open a folder's config file, after creating it with the given engine if
+ * there is none. Returns the failure, not reported yet, when the engine's
+ * init command fails.
+ */
+async function createConfig(
+  logger: Logger,
+  folder: vscode.WorkspaceFolder,
+  config: ActionlintConfig,
+): Promise<{ report(): void } | undefined> {
   const { executable } = config;
   const engine = ENGINES[config.engine];
   const ghDir = path.join(folder.uri.fsPath, ".github");
@@ -99,14 +136,14 @@ async function initConfig(
   if (existing) {
     const doc = await vscode.workspace.openTextDocument(existing.filePath);
     await vscode.window.showTextDocument(doc);
-    return;
+    return undefined;
   }
 
   if (config.detection?.found === false) {
     const msg = notFoundMessage(config);
     logger.error(msg);
     vscode.window.showErrorMessage(`actionlint: ${msg}`);
-    return;
+    return undefined;
   }
 
   // Ensure .github/workflows/ exists — the engine requires
@@ -123,7 +160,7 @@ async function initConfig(
         `${engine.name}: Failed to create .github/workflows/. ${msg}`,
       ),
     );
-    return;
+    return undefined;
   }
 
   let output: string;
@@ -149,13 +186,16 @@ async function initConfig(
         : error instanceof Error
           ? error.message
           : String(error);
-    logger.error(
-      `Failed to run ${engine.name} ${engine.initArgs.join(" ")}: ${msg}`,
-    );
-    vscode.window.showErrorMessage(
-      withoutLinks(`${engine.name}: Failed to initialize config. ${msg}`),
-    );
-    return;
+    return {
+      report() {
+        logger.error(
+          `Failed to run ${engine.name} ${engine.initArgs.join(" ")}: ${msg}`,
+        );
+        vscode.window.showErrorMessage(
+          withoutLinks(`${engine.name}: Failed to initialize config. ${msg}`),
+        );
+      },
+    };
   }
 
   const created = findConfigFile(folder.uri.fsPath, engine.configFileNames);
@@ -170,4 +210,5 @@ async function initConfig(
       ),
     );
   }
+  return undefined;
 }

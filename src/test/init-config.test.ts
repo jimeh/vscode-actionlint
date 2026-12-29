@@ -340,6 +340,45 @@ suite("initConfig — arbitre", () => {
     await waitForEditor(path.join(".github", "arbitre.yaml"));
   });
 
+  test("auto looks for another engine when the chosen one is gone", async () => {
+    fs.renameSync(configPath, configBak);
+    const write = (name: string, body: string) =>
+      fs.writeFileSync(path.join(tmpDir, name), `#!/bin/sh\n${body}\n`, {
+        mode: 0o755,
+      });
+    const count = path.join(tmpDir, "inits");
+    write("actionlint", `[ "$1" != -init-config ] || echo x >> "${count}"`);
+    const originalPath = process.env.PATH;
+    process.env.PATH = [tmpDir, "/usr/bin", "/bin"].join(path.delimiter);
+    const init = () =>
+      vscode.commands.executeCommand(
+        "actionlint.initConfig",
+        getFixtureFolderUri(),
+      );
+    try {
+      // Makes the extension forget the engine of earlier tests.
+      for (const engine of ["arbitre", "auto"]) {
+        await configSection.update(
+          "engine",
+          engine,
+          vscode.ConfigurationTarget.Global,
+        );
+      }
+      await init();
+      assert.ok(fs.existsSync(count), "actionlint should be chosen first");
+
+      fs.rmSync(path.join(tmpDir, "actionlint"));
+      write(
+        "arbitre",
+        '[ "$1" != --init-config ] || echo "rules: {}" > .github/arbitre.yaml',
+      );
+      await init();
+      assert.ok(fs.existsSync(arbitreConfig));
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  });
+
   test("shows where a file above the workspace folder was created", async () => {
     fs.renameSync(configPath, configBak);
     const above = path.join(tmpDir, "arbitre.yaml");

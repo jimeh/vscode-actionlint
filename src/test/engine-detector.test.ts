@@ -90,26 +90,53 @@ suite("EngineDetector", () => {
     const settings = makeSettings();
     const resolved = async () =>
       (await detector.resolve(settings, "/a")).engine;
-    const latest = () => detector.latest(settings, "/a")?.detection;
     assert.strictEqual(await resolved(), "arbitre");
 
     machine.add("actionlint");
     assert.strictEqual(await resolved(), "arbitre");
-    const first = latest();
-    assert.ok(first);
-    detector.invalidate("/a", first);
+    detector.invalidate("/a");
     assert.strictEqual(detector.known(settings, "/a"), undefined);
     assert.strictEqual(detector.latest(settings, "/a")?.engine, "arbitre");
     assert.strictEqual(await resolved(), "actionlint");
-
-    // Something from before the latest check does not affect it.
-    detector.invalidate("/a", first);
     assert.ok(detector.known(settings, "/a"));
 
     machine.delete("actionlint");
     detector.clear();
     assert.strictEqual(detector.latest(settings, "/a"), undefined);
     assert.strictEqual(await resolved(), "arbitre");
+  });
+
+  test("reports when a check has another outcome", async () => {
+    const { detector, machine } = createDetector("arbitre");
+    const settings = makeSettings();
+    const changes: string[] = [];
+    detector.onDidChange((cwd) => {
+      const latest = detector.latest(settings, cwd);
+      changes.push(`${cwd}: ${latest?.engine} ${latest?.detection?.found}`);
+    });
+    const check = () => {
+      detector.invalidate("/a");
+      return detector.resolve(settings, "/a");
+    };
+    await check();
+    await check();
+    assert.deepStrictEqual(changes, ["/a: arbitre true"]);
+    machine.clear();
+    await check();
+    await check();
+    machine.add("actionlint");
+    await check();
+    assert.deepStrictEqual(changes.slice(1), [
+      "/a: actionlint false",
+      "/a: actionlint true",
+    ]);
+
+    // The outcome of a check that was cleared meanwhile does not count.
+    machine.clear();
+    const pending = check();
+    detector.clear();
+    await pending;
+    assert.strictEqual(changes.length, 3);
   });
 
   test("looks again while no engine is installed", async () => {

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import * as vscode from "vscode";
 import { ENGINES } from "./engines";
 import type {
   ActionlintConfig,
@@ -67,10 +68,17 @@ function toConfig(
  * Determines which engine to run in a directory. With the `auto` setting
  * that is actionlint if it runs there, and otherwise arbitre. The choice is
  * kept until it is cleared or invalidated, so that the engine does not
- * change while someone is working.
+ * change while someone is working. Only {@link resolve} checks executables.
  */
 export class EngineDetector {
   private entries = new Map<string, Entry>();
+  private readonly changed = new vscode.EventEmitter<string>();
+
+  /**
+   * Fires with the directory when a check had another outcome than the one
+   * before it, right before callers of {@link resolve} get that outcome.
+   */
+  readonly onDidChange = this.changed.event;
 
   constructor(private readonly probe: Probe = probeExecutable) {}
 
@@ -117,13 +125,10 @@ export class EngineDetector {
     return toConfig(settings, detection.engine, detection);
   }
 
-  /**
-   * Check a directory again the next time its engine is needed, unless
-   * a later check had another outcome than `detection`.
-   */
-  invalidate(cwd: string, detection: EngineDetection): void {
+  /** Check a directory again the next time its engine is needed. */
+  invalidate(cwd: string): void {
     const entry = this.entries.get(cwd);
-    if (entry?.last === detection) {
+    if (entry) {
       entry.valid = false;
     }
   }
@@ -146,18 +151,19 @@ export class EngineDetector {
         break;
       }
     }
-    // A check that confirms the previous one does not outdate its results.
-    if (
-      entry.last?.engine === detection.engine &&
-      entry.last.found === detection.found
-    ) {
-      detection = entry.last;
-    }
+    const { last } = entry;
     entry.last = detection;
     // Without an engine, look again on the next lint, so that installing
     // one takes effect.
     entry.valid = detection.found;
     entry.pending = undefined;
+    if (
+      // Not when the choice was cleared during the check.
+      this.entries.get(cwd) === entry &&
+      (last?.engine !== detection.engine || last.found !== detection.found)
+    ) {
+      this.changed.fire(cwd);
+    }
     return detection;
   }
 }

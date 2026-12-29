@@ -61,8 +61,9 @@ The extension activates automatically when a workspace contains a
 
 By default, the extension uses actionlint if it runs in the workspace folder,
 and otherwise arbitre. The status bar shows which one is in use. The choice is
-kept until you change an `actionlint.*` setting, reload the window, or the
-linter stops working.
+kept until you change an `actionlint.*` setting or reload the window. If the
+linter stops working, the extension reports that, and the next lint checks
+again which one to use.
 
 Set the engine to always use the same one:
 

@@ -134,6 +134,15 @@ async function drainCalls(
   }
 }
 
+/** Stand-in for an open document, since real ones stay open for a while. */
+function createDocument(dir: string, name: string): vscode.TextDocument {
+  return {
+    uri: vscode.Uri.file(path.join(dir, ".github", "workflows", name)),
+    languageId: "yaml",
+    getText: () => "on: push\n",
+  } as vscode.TextDocument;
+}
+
 /** Make a document the active editor. */
 async function activate(doc: vscode.TextDocument): Promise<void> {
   // The output panel can open by itself in the test host. It then
@@ -1452,6 +1461,47 @@ suite("ActionlintLinter — engine failures", () => {
     );
   });
 
+  test("another document's success does not hide a broken engine", async () => {
+    const { runner, failing, configs } = createSwitchableRunner();
+    const doc = await openFixture("valid.yml");
+    const other = await openFixture("invalid.yml");
+    await activate(doc);
+    failing.set("valid.yml", { errors: [], brokenBinary: true, warning: boom });
+    linter = createLinter(createLogger(), statusBar, runner);
+    await linter.lintDocument(doc);
+    await linter.lintDocument(other);
+    const runs = configs.length;
+    for (let i = 0; i < 3; i++) {
+      await linter.lintDocument(other);
+    }
+    assert.strictEqual(configs.length, runs + 3);
+    assert.strictEqual(shown(boom).length, 1);
+    assert.strictEqual(statusBar.state, "unexpectedOutput");
+  });
+
+  test("closing a document does not repeat its notification", async () => {
+    const workspace = vscode.workspace as unknown as Record<string, unknown>;
+    const original = workspace.onDidCloseTextDocument;
+    const closed = new vscode.EventEmitter<vscode.TextDocument>();
+    // VS Code only reports real documents as closed after a while.
+    workspace.onDidCloseTextDocument = closed.event;
+    try {
+      const runner = createMockRunner({ ...failed, failure: "notInstalled" });
+      linter = createLinter(createLogger(), statusBar, runner);
+    } finally {
+      workspace.onDidCloseTextDocument = original;
+    }
+    for (const name of ["a.yml", "b.yml"]) {
+      const doc = createDocument(tmpDir, name);
+      await linter.lintDocument(doc);
+      for (const open of [doc, ...vscode.workspace.textDocuments]) {
+        closed.fire(open);
+      }
+    }
+    closed.dispose();
+    assert.strictEqual(shown(boom).length, 1);
+  });
+
   test("a failure replaces an outdated notInstalled state", async () => {
     const { runner, failing } = createSwitchableRunner();
     const doc = await openFixture("valid.yml");
@@ -1678,11 +1728,15 @@ suite("ActionlintLinter — engine failures", () => {
       await linter.lintDocument(doc);
       assert.strictEqual(engines.at(-1), "arbitre");
 
+      // The lint that fails reports it, and the next one looks again.
       machine.delete("arbitre");
+      await linter.lintDocument(doc);
+      assert.strictEqual(engines.at(-1), "arbitre");
+      assert.strictEqual(shown(boom).length, 1);
       await linter.lintDocument(doc);
       assert.strictEqual(engines.at(-1), "actionlint");
       assert.strictEqual(linter.getDiagnostics(doc.uri).length, 1);
-      assert.deepStrictEqual(notifications.messages, []);
+      assert.strictEqual(notifications.messages.length, 1);
     });
 
     test("notifies once when the only engine is removed", async () => {
@@ -1692,10 +1746,11 @@ suite("ActionlintLinter — engine failures", () => {
       linter = createLinter(createLogger(), statusBar, runner, probe);
       await linter.lintDocument(doc);
       machine.clear();
-      await linter.lintDocument(doc);
-      await linter.lintDocument(doc);
+      for (let i = 0; i < 4; i++) {
+        await linter.lintDocument(doc);
+      }
+      assert.strictEqual(shown(boom).length, 1);
       assert.strictEqual(shown("Neither actionlint nor arbitre").length, 1);
-      assert.strictEqual(shown(boom).length, 0);
     });
 
     test("reports a missing engine once and recovers", async () => {
@@ -1733,14 +1788,7 @@ suite("ActionlintLinter — engine failures", () => {
       const { runner } = createMachineRunner(machine);
       const active = await openFixture("valid.yml");
       await activate(active);
-      // A stub, since a real document would stay open.
-      const other = {
-        uri: vscode.Uri.file(
-          path.join(tmpDir, ".github", "workflows", "other.yml"),
-        ),
-        languageId: "yaml",
-        getText: () => "on: push\n",
-      } as vscode.TextDocument;
+      const other = createDocument(tmpDir, "other.yml");
       const missing = path.dirname(other.uri.fsPath);
       linter = createLinter(
         createLogger(),
@@ -1823,66 +1871,74 @@ suite("ActionlintLinter — engine failures", () => {
 
       result = { ...failed, brokenBinary: true };
       await linter.lintDocument(doc);
+      await linter.lintDocument(doc);
       assert.strictEqual(
         at(linter.getDiagnostics(doc.uri), 0).source,
         "actionlint",
       );
     });
 
-    for (const brokenFiles of [["a.yml", "b.yml", "c.yml"], ["c.yml"]]) {
-      test(`lints settle with ${brokenFiles.join(", ")} broken`, async () => {
-        // The binary passes the check but does not run for these files.
-        const { probe } = createProbe("actionlint");
-        let calls = 0;
-        const runner: RunActionlint = async (_content, file) => {
-          assert.ok(++calls < 100, "Lints should not trigger each other");
-          if (brokenFiles.includes(path.basename(file))) {
-            return { errors: [], brokenBinary: true, warning: boom };
-          }
-          // Working lints take longer than those that do not start.
-          for (let i = 0; i < 3; i++) {
-            await tick();
-          }
-          return { errors: [] };
-        };
-        const tick = () => new Promise((resolve) => setImmediate(resolve));
-        const logger = createLogger();
-        linter = createLinter(logger, statusBar, runner, probe);
-        // Stubs, since real documents would stay open.
-        const docs = ["a.yml", "b.yml", "c.yml"].map(
-          (name) =>
-            ({
-              uri: vscode.Uri.file(
-                path.join(tmpDir, ".github", "workflows", name),
-              ),
-              languageId: "yaml",
-              getText: () => "on: push\n",
-            }) as vscode.TextDocument,
-        );
-        const original = Object.getOwnPropertyDescriptor(
-          vscode.workspace,
-          "textDocuments",
-        );
-        assert.ok(original);
-        Object.defineProperty(vscode.workspace, "textDocuments", {
-          ...original,
-          get: () => docs,
-        });
-        try {
-          for (const doc of [...docs].reverse()) {
-            await linter.lintDocument(doc);
-          }
-          // Enough for lints that keep triggering each other to hit the limit.
-          for (let i = 0; i < 300; i++) {
-            await tick();
-          }
-        } finally {
-          Object.defineProperty(vscode.workspace, "textDocuments", original);
+    test("every lint causes one check at most", async () => {
+      // Each check has another outcome, and no engine manages to lint.
+      const outcomes = ["actionlint", undefined, "arbitre", undefined];
+      let checks = 0;
+      const probe: Probe = async (executable) => {
+        if (executable === "actionlint") {
+          checks++;
         }
-        assert.deepStrictEqual(logger.errors, []);
-        assert.ok(calls > docs.length, "Other documents should be refreshed");
+        return outcomes[(checks - 1) % outcomes.length] === executable;
+      };
+      const tick = () => new Promise((resolve) => setImmediate(resolve));
+      const docs = ["a.yml", "b.yml", "c.yml"].map((name) =>
+        createDocument(tmpDir, name),
+      );
+      let runs = 0;
+      const runner: RunActionlint = async (_content, file) => {
+        assert.ok(++runs < 100, "Lints should not trigger each other");
+        // Let the documents overtake each other.
+        for (let i = file.endsWith("a.yml") ? 9 : 1; i > 0; i--) {
+          await tick();
+        }
+        return { errors: [], brokenBinary: true, warning: boom };
+      };
+      /** Wait longer than lints that keep triggering each other need. */
+      const settle = async () => {
+        for (let i = 0; i < 300; i++) {
+          await tick();
+        }
+      };
+      const logger = createLogger();
+      const original = Object.getOwnPropertyDescriptor(
+        vscode.workspace,
+        "textDocuments",
+      );
+      assert.ok(original);
+      Object.defineProperty(vscode.workspace, "textDocuments", {
+        ...original,
+        get: () => docs,
       });
-    }
+      try {
+        linter = createLinter(logger, statusBar, runner, probe);
+        await settle();
+        // Other than these documents, the active editor can cause a check.
+        const checksBefore = checks;
+        const lints = 8;
+        for (let i = 0; i < lints; i++) {
+          void linter.lintDocument(at(docs, i % docs.length));
+          await settle();
+        }
+        assert.strictEqual(checks - checksBefore, lints);
+        // At most one run per document and check.
+        assert.ok(runs <= docs.length * (lints + 1), `Got ${runs} runs`);
+        assert.ok(runs > lints, "Other documents should be linted too");
+      } finally {
+        Object.defineProperty(vscode.workspace, "textDocuments", original);
+      }
+      assert.deepStrictEqual(
+        logger.errors.filter((e) => !e.startsWith("Neither")),
+        [],
+      );
+    });
 
     test("installing an engine lints every open workflow", async () => {
       const { probe, machine } = createProbe();
@@ -1918,60 +1974,119 @@ suite("ActionlintLinter — engine failures", () => {
       );
     });
 
-    for (const [remaining, text] of [
-      ["arbitre", "$(check) arbitre"],
-      // The same engine, repaired.
-      ["actionlint", "$(check) actionlint"],
-      [undefined, "$(warning) actionlint"],
-    ] as const) {
-      test(`a late result does not affect a newer check (${remaining})`, async () => {
-        const { probe, machine } = createProbe("actionlint");
-        const broken: RunResult = {
-          errors: [],
-          brokenBinary: true,
-          warning: boom,
-        };
-        const slow = await openFixture("invalid.yml");
-        const doc = await openFixture("valid.yml");
-        await activate(doc);
-        const finishSlow: ((result: RunResult) => void)[] = [];
-        let phase: "working" | "broken" | "replaced" = "working";
-        const runner: RunActionlint = (_content, file) => {
-          if (phase === "working" && path.basename(file) === "invalid.yml") {
-            return new Promise((resolve) => finishSlow.push(resolve));
-          }
-          if (phase === "broken") {
-            phase = "replaced";
-            return Promise.resolve(broken);
-          }
-          return Promise.resolve({ errors: [makeError()] });
-        };
-        linter = createLinter(createLogger(), statusBar, runner, probe);
-        await linter.lintDocument(doc);
-        // Not refreshed when the other document recovers, so that its
-        // result really is late.
-        const pending = linter.lintDocument(slow, false);
-        await waitFor(() => finishSlow.length > 0, "The lint should start");
-
-        machine.clear();
-        if (remaining) {
-          machine.add(remaining);
+    test("a new engine replaces results even if its lint is superseded", async () => {
+      const { probe, machine } = createProbe("actionlint");
+      const doc = await openFixture("valid.yml");
+      const other = await openFixture("invalid.yml");
+      let hold = false;
+      const held: (() => void)[] = [];
+      const runner: RunActionlint = async (_content, file, config) => {
+        if (!machine.has(config.executable)) {
+          return { errors: [], failure: "notInstalled", executionError: boom };
         }
-        phase = "broken";
-        await linter.lintDocument(doc, false);
-        assert.strictEqual(statusText(), text);
-        const notified = notifications.messages.length;
+        if (hold && path.basename(file) === "valid.yml") {
+          await new Promise<void>((resolve) => held.push(resolve));
+        }
+        return { errors: [makeError()] };
+      };
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+      await linter.lintDocument(other);
 
-        finishSlow.forEach((finish) => finish(broken));
-        await pending;
-        assert.strictEqual(statusText(), text);
-        assert.strictEqual(notifications.messages.length, notified);
-        assert.strictEqual(
-          linter.getDiagnostics(slow.uri).length,
-          remaining ? 1 : 0,
-        );
-      });
-    }
+      machine.clear();
+      machine.add("arbitre");
+      await linter.lintDocument(doc);
+      hold = true;
+      const superseded = linter.lintDocument(doc);
+      await waitFor(() => held.length === 1, "arbitre should start");
+      const latest = linter.lintDocument(doc);
+      await waitFor(() => held.length === 2, "arbitre should start again");
+      held.forEach((resolve) => resolve());
+      await Promise.all([superseded, latest]);
+      await waitFor(
+        () => linter.getDiagnostics(other.uri)[0]?.source === "arbitre",
+        "The other workflow should not keep actionlint's findings",
+      );
+      assert.strictEqual(
+        at(linter.getDiagnostics(doc.uri), 0).source,
+        "arbitre",
+      );
+    });
+
+    test("a new engine supersedes lints of the previous one", async () => {
+      const { probe, machine } = createProbe("actionlint");
+      const doc = await openFixture("valid.yml");
+      const slow = await openFixture("invalid.yml");
+      await activate(doc);
+      const held: ((result: RunResult) => void)[] = [];
+      const broken = { errors: [], brokenBinary: true, warning: boom };
+      const runner: RunActionlint = (_content, file, config) => {
+        if (config.engine === "arbitre") {
+          return Promise.resolve({ errors: [makeError()] });
+        }
+        return path.basename(file) === "invalid.yml"
+          ? new Promise((resolve) => held.push(resolve))
+          : Promise.resolve(broken);
+      };
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      const pending = linter.lintDocument(slow);
+      await waitFor(() => held.length > 0, "The slow lint should start");
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "unexpectedOutput");
+
+      machine.clear();
+      machine.add("arbitre");
+      await linter.lintDocument(doc);
+      held.forEach((resolve) => resolve(broken));
+      await pending;
+      await waitFor(
+        () => linter.getDiagnostics(slow.uri)[0]?.source === "arbitre",
+        "The slow document should have arbitre's findings",
+      );
+      assert.strictEqual(statusText(), "$(check) arbitre");
+      assert.strictEqual(shown(boom).length, 1);
+    });
+
+    test("a broken engine stays visible when a setting changes", async () => {
+      // It passes the check but does not lint.
+      const { probe } = createProbe("actionlint");
+      const doc = await openFixture("valid.yml");
+      await activate(doc);
+      const configs: ActionlintConfig[] = [];
+      const runner: RunActionlint = async (_content, _file, config) => {
+        configs.push(config);
+        return { errors: [], brokenBinary: true, warning: boom };
+      };
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "unexpectedOutput");
+
+      await setGlobal("debounceDelay", 301);
+      await waitFor(
+        () => configs.some((c) => c.debounceDelay === 301),
+        "Changing a setting should re-lint",
+      );
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "unexpectedOutput");
+      assert.strictEqual(shown(boom).length, 1);
+    });
+
+    test("a status bar for another engine's config file is hidden", async () => {
+      const { probe, machine } = createProbe("arbitre");
+      const { runner } = createMachineRunner(machine);
+      fs.writeFileSync(arbitreConfig, "rules: {}\n");
+      const doc = await openFixture("valid.yml");
+      await activate(await vscode.workspace.openTextDocument(arbitreConfig));
+      linter = createLinter(createLogger(), statusBar, runner, probe);
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusText(), "$(check) arbitre");
+
+      machine.clear();
+      machine.add("actionlint");
+      await linter.lintDocument(doc);
+      await linter.lintDocument(doc);
+      assert.strictEqual(statusBar.state, "hidden");
+    });
 
     test("a refresh does not hide a running lint", async () => {
       const { runner, calls } = createGatedRunner();
@@ -1982,11 +2097,7 @@ suite("ActionlintLinter — engine failures", () => {
       const pending = linter.lintDocument(doc);
       await waitFor(() => calls.length > 0, "The lint should start");
       // What the editor and config file listeners do.
-      (
-        linter as unknown as {
-          updateStatusBarForEditor(editor?: vscode.TextEditor): void;
-        }
-      ).updateStatusBarForEditor(vscode.window.activeTextEditor);
+      (linter as unknown as { updateStatusBar(): void }).updateStatusBar();
       assert.strictEqual(statusBar.state, "running");
       calls.forEach((call) => call.resolve({ errors: [] }));
       await pending;

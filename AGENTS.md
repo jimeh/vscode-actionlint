@@ -72,7 +72,10 @@ operation IDs. Grep for `operationIds`, `abortControllers` in the linter.
   can be `auto`; `EngineDetector` turns the settings into the config to run
 - `EngineDetector` — picks the engine for `auto` per working directory by
   running `--version`, and caches the choice. A `PATH` lookup is not enough,
-  because version managers keep shims there for inactive tools
+  because version managers keep shims there for inactive tools. A lint causes
+  at most one check. When its outcome changes, `onEngineChange` lints the
+  directory's other documents with it. Those lints must not cause checks, or
+  an engine that only works sometimes makes them trigger each other forever
 - `isWorkflowFile` — path matching for `.github/workflows/*.{yml,yaml}`
 
 ## CI/CD
