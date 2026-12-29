@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/jimeh/vscode-actionlint/compare/v0.1.3...v0.1.4) (2026-12-29)
+
+
+### Features
+
+* support arbitre as an alternative to actionlint ([#29](https://github.com/jimeh/vscode-actionlint/issues/29)) ([867c658](https://github.com/jimeh/vscode-actionlint/commit/867c65805c0d3733198b819a1bbf26208f42375a))
+
 ## [0.1.3](https://github.com/jimeh/vscode-actionlint/compare/v0.1.2...v0.1.3) (2026-02-14)
 
 
