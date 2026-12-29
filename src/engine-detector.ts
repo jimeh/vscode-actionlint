@@ -45,7 +45,16 @@ function configuredEngine(settings: ActionlintSettings): EngineId | undefined {
     : undefined;
 }
 
-function withEngine(
+type Entry = {
+  /** Latest outcome. */
+  last?: EngineDetection;
+  /** Whether `last` can be used without checking again. */
+  valid: boolean;
+  /** Running check, shared by everyone who needs its outcome. */
+  pending?: Promise<EngineDetection>;
+};
+
+function toConfig(
   settings: ActionlintSettings,
   engine: EngineId,
   detection?: EngineDetection,
@@ -53,17 +62,6 @@ function withEngine(
   const { executables, ...common } = settings;
   return { ...common, engine, executable: executables[engine], detection };
 }
-
-type Detected = { engine: EngineId; detection: EngineDetection };
-
-type Entry = {
-  /** Latest outcome. */
-  last?: Detected;
-  /** Whether `last` can be used without checking again. */
-  valid: boolean;
-  /** Running check, shared by everyone who needs its outcome. */
-  pending?: Promise<Detected>;
-};
 
 /**
  * Determines which engine to run in a directory. With the `auto` setting
@@ -94,10 +92,10 @@ export class EngineDetector {
   ): ActionlintConfig | undefined {
     const configured = configuredEngine(settings);
     if (configured !== undefined) {
-      return withEngine(settings, configured);
+      return toConfig(settings, configured);
     }
     const last = this.entries.get(cwd)?.last;
-    return last && withEngine(settings, last.engine, last.detection);
+    return last && toConfig(settings, last.engine, last);
   }
 
   /** Config for a directory, looking for an engine if necessary. */
@@ -115,14 +113,17 @@ export class EngineDetector {
       this.entries.set(cwd, entry);
     }
     entry.pending ??= this.detect(settings, cwd, entry);
-    const { engine, detection } = await entry.pending;
-    return withEngine(settings, engine, detection);
+    const detection = await entry.pending;
+    return toConfig(settings, detection.engine, detection);
   }
 
-  /** Check again the next time a directory's engine is needed. */
-  invalidate(cwd: string): void {
+  /**
+   * Check a directory again the next time its engine is needed, unless
+   * a later check had another outcome than `detection`.
+   */
+  invalidate(cwd: string, detection: EngineDetection): void {
     const entry = this.entries.get(cwd);
-    if (entry) {
+    if (entry?.last === detection) {
       entry.valid = false;
     }
   }
@@ -136,20 +137,27 @@ export class EngineDetector {
     settings: ActionlintSettings,
     cwd: string,
     entry: Entry,
-  ): Promise<Detected> {
+  ): Promise<EngineDetection> {
     const { executables } = settings;
-    let result: Detected = { engine: "actionlint", detection: "notFound" };
+    let detection: EngineDetection = { engine: "actionlint", found: false };
     for (const engine of ["actionlint", "arbitre"] as const) {
       if (await this.probe(executables[engine], cwd)) {
-        result = { engine, detection: "found" };
+        detection = { engine, found: true };
         break;
       }
     }
-    entry.last = result;
+    // A check that confirms the previous one does not outdate its results.
+    if (
+      entry.last?.engine === detection.engine &&
+      entry.last.found === detection.found
+    ) {
+      detection = entry.last;
+    }
+    entry.last = detection;
     // Without an engine, look again on the next lint, so that installing
     // one takes effect.
-    entry.valid = result.detection === "found";
+    entry.valid = detection.found;
     entry.pending = undefined;
-    return result;
+    return detection;
   }
 }

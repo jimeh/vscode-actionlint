@@ -250,14 +250,20 @@ suite("StatusBar", () => {
   test("tells when the engine was selected automatically", () => {
     const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
     const value = () => (item.tooltip as vscode.MarkdownString).value;
-    statusBar.idle("arbitre", undefined, ENGINES.arbitre, "found");
+    statusBar.idle("arbitre", undefined, ENGINES.arbitre, {
+      engine: "arbitre",
+      found: true,
+    });
     assert.ok(value().includes("`arbitre` (selected automatically)"));
     statusBar.idle("arbitre", undefined, ENGINES.arbitre);
     assert.ok(!value().includes("automatically"));
   });
 
   test("notInstalled offers every engine when none was found", () => {
-    statusBar.notInstalled(undefined, undefined, undefined, "notFound");
+    statusBar.notInstalled(undefined, undefined, undefined, {
+      engine: "actionlint",
+      found: false,
+    });
     const item = (statusBar as unknown as { item: vscode.StatusBarItem }).item;
     const { value } = item.tooltip as vscode.MarkdownString;
     for (const engine of Object.values(ENGINES)) {

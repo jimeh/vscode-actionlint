@@ -128,6 +128,9 @@ export function runActionlint(
             {
               errors: [],
               failure: "failed",
+              // Not when we ended it. macOS kills binaries with an invalid
+              // signature, for example.
+              brokenBinary: !error.killed,
               executionError:
                 `${engine.name} process was killed` +
                 (error.signal ? ` (${error.signal})` : ""),
@@ -148,7 +151,8 @@ export function runActionlint(
             {
               errors: [],
               failure: "failed",
-              brokenBinary: true,
+              // Too much output is a problem of this lint only.
+              brokenBinary: error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
               executionError:
                 `${engine.name} execution failed (${error.code}): ` +
                 (error.message || "unknown error"),

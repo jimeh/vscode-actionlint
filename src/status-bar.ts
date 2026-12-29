@@ -115,7 +115,7 @@ export class StatusBar implements vscode.Disposable {
       "Binary not found",
       (md) => {
         const candidates =
-          detection === "notFound" ? Object.values(ENGINES) : [engine];
+          detection?.found === false ? Object.values(ENGINES) : [engine];
         const installs = candidates.map(
           (e) => `[Install ${e.name}](${e.installUrl})`,
         );
@@ -229,7 +229,7 @@ export class StatusBar implements vscode.Disposable {
     md.appendMarkdown("\n\nBinary: `");
     md.appendText(executable || engine.name);
     md.appendMarkdown("`");
-    if (detection === "found") {
+    if (detection?.found) {
       md.appendMarkdown(" (selected automatically)");
     }
     this.appendConfigSection(md, configStatus);
@@ -254,7 +254,7 @@ export class StatusBar implements vscode.Disposable {
     md.appendMarkdown("\n\nConfigured: `");
     md.appendText(executable || engine.name);
     md.appendMarkdown("`");
-    if (detection === "found") {
+    if (detection?.found) {
       md.appendMarkdown(" (selected automatically)");
     }
     this.appendConfigSection(md, configStatus);

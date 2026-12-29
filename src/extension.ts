@@ -4,10 +4,11 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { getConfig } from "./config";
 import { EngineDetector } from "./engine-detector";
-import { ENGINES, notFoundMessage } from "./engines";
+import { configFileNamesFor, ENGINES, notFoundMessage } from "./engines";
 import { ActionlintLinter } from "./linter";
 import { Logger } from "./logger";
 import { StatusBar } from "./status-bar";
+import type { ActionlintConfig } from "./types";
 import { findConfigFile, withoutLinks } from "./utils";
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -81,18 +82,27 @@ async function initConfig(
     return;
   }
 
-  const config = await detector.resolve(getConfig(), folder.uri.fsPath);
+  // Settings that change during the check make its outcome obsolete.
+  let config: ActionlintConfig | undefined;
+  while (!config) {
+    await detector.resolve(getConfig(), folder.uri.fsPath);
+    config = detector.latest(getConfig(), folder.uri.fsPath);
+  }
+  const { executable } = config;
   const engine = ENGINES[config.engine];
   const ghDir = path.join(folder.uri.fsPath, ".github");
 
-  const existing = findConfigFile(folder.uri.fsPath, engine.configFileNames);
+  const existing = findConfigFile(
+    folder.uri.fsPath,
+    configFileNamesFor(config),
+  );
   if (existing) {
     const doc = await vscode.workspace.openTextDocument(existing.filePath);
     await vscode.window.showTextDocument(doc);
     return;
   }
 
-  if (config.detection === "notFound") {
+  if (config.detection?.found === false) {
     const msg = notFoundMessage(config);
     logger.error(msg);
     vscode.window.showErrorMessage(`actionlint: ${msg}`);
@@ -120,7 +130,7 @@ async function initConfig(
   try {
     output = await new Promise<string>((resolve, reject) => {
       execFile(
-        config.executable,
+        executable,
         engine.initArgs,
         { cwd: folder.uri.fsPath, timeout: 10_000 },
         (error, stdout) => {

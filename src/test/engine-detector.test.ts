@@ -31,21 +31,21 @@ function createDetector(...installed: string[]) {
 }
 
 suite("EngineDetector", () => {
-  for (const { installed, engine, detection } of [
+  for (const { installed, engine, found } of [
     {
       installed: ["actionlint", "arbitre"],
       engine: "actionlint",
-      detection: "found",
+      found: true,
     },
-    { installed: ["arbitre"], engine: "arbitre", detection: "found" },
-    { installed: [], engine: "actionlint", detection: "notFound" },
+    { installed: ["arbitre"], engine: "arbitre", found: true },
+    { installed: [], engine: "actionlint", found: false },
   ]) {
     test(`auto with [${installed.join(", ")}] uses ${engine}`, async () => {
       const { detector } = createDetector(...installed);
       const config = await detector.resolve(makeSettings(), "/a");
       assert.deepStrictEqual(
         [config.engine, config.executable, config.detection],
-        [engine, engine, detection],
+        [engine, engine, { engine, found }],
       );
     });
   }
@@ -90,14 +90,21 @@ suite("EngineDetector", () => {
     const settings = makeSettings();
     const resolved = async () =>
       (await detector.resolve(settings, "/a")).engine;
+    const latest = () => detector.latest(settings, "/a")?.detection;
     assert.strictEqual(await resolved(), "arbitre");
 
     machine.add("actionlint");
     assert.strictEqual(await resolved(), "arbitre");
-    detector.invalidate("/a");
+    const first = latest();
+    assert.ok(first);
+    detector.invalidate("/a", first);
     assert.strictEqual(detector.known(settings, "/a"), undefined);
     assert.strictEqual(detector.latest(settings, "/a")?.engine, "arbitre");
     assert.strictEqual(await resolved(), "actionlint");
+
+    // Something from before the latest check does not affect it.
+    detector.invalidate("/a", first);
+    assert.ok(detector.known(settings, "/a"));
 
     machine.delete("actionlint");
     detector.clear();

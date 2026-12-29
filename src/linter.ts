@@ -4,13 +4,19 @@ import { CancellableTask } from "./cancellable-task";
 import { getConfig } from "./config";
 import { toDiagnostics } from "./diagnostics";
 import { EngineDetector } from "./engine-detector";
-import { ENGINES, notFoundMessage, type Engine } from "./engines";
+import {
+  configFileNamesFor,
+  ENGINES,
+  notFoundMessage,
+  type Engine,
+} from "./engines";
 import type { Logger } from "./logger";
 import { runActionlint, type RunResult } from "./runner";
 import type { StatusBar, WorkspaceConfigStatus } from "./status-bar";
 import type {
   ActionlintConfig,
   ActionlintSettings,
+  EngineDetection,
   RunActionlint,
 } from "./types";
 import {
@@ -34,10 +40,29 @@ type DocState = {
   failure?: { message: string; cwd: string };
 };
 
+/** A completed run of the engine for a document. */
+type Run = {
+  config: ActionlintConfig;
+  cwd: string;
+  filePath: string;
+  content: string;
+  result: RunResult;
+  elapsed: number;
+  /** Whether the engine was replaced because it did not run. */
+  replaced: boolean;
+};
+
+/** Whether the engine did not run, as opposed to failing to lint. */
+function isBinaryProblem(result: RunResult): boolean {
+  return (
+    result.failure === "notInstalled" ||
+    result.brokenBinary === true ||
+    result.warning !== undefined
+  );
+}
+
 /** Basenames of the config files that any engine reads. */
-const ALL_CONFIG_FILE_NAMES = Object.values(ENGINES).flatMap(
-  (engine) => engine.configFileNames,
-);
+const ALL_CONFIG_FILE_NAMES = configFileNamesFor();
 
 /**
  * Workspace folder of a document. Other versions of a file, such as the
@@ -97,7 +122,11 @@ export class ActionlintLinter implements vscode.Disposable {
    */
   private binaryWarnings = new Map<
     string,
-    { kind: "notInstalled" | "unexpectedOutput"; message: string }
+    {
+      kind: "notInstalled" | "unexpectedOutput";
+      message: string;
+      detection?: EngineDetection;
+    }
   >();
 
   /** Settings that warnings and failures belong to. */
@@ -237,8 +266,7 @@ export class ActionlintLinter implements vscode.Disposable {
       });
       return;
     }
-    const { configFileNames } = ENGINES[config.engine];
-    if (!this.hasStatus(editor.document, configFileNames)) {
+    if (!this.hasStatus(editor.document, configFileNamesFor(config))) {
       this.statusBar.hide();
       return;
     }
@@ -261,7 +289,7 @@ export class ActionlintLinter implements vscode.Disposable {
   ): Promise<ActionlintConfig> {
     const config = await this.detector.resolve(settings, cwd);
     this.logger.debug(
-      config.detection === "notFound"
+      config.detection?.found === false
         ? `No engine found for ${cwd}`
         : `Using ${config.engine} for ${cwd}`,
     );
@@ -374,13 +402,12 @@ export class ActionlintLinter implements vscode.Disposable {
     hadWarning: boolean,
   ): void {
     const active = vscode.window.activeTextEditor?.document;
-    const { configFileNames } = ENGINES[config.engine];
     let configFileActive = false;
     if (active && this.hasStatus(active, ALL_CONFIG_FILE_NAMES)) {
       if (workingDirectory(active) !== cwd) {
         return;
       }
-      configFileActive = isConfigFile(active, configFileNames);
+      configFileActive = isConfigFile(active, configFileNamesFor(config));
     }
     if (
       this.binaryWarnings.has(cwd) ||
@@ -400,11 +427,13 @@ export class ActionlintLinter implements vscode.Disposable {
     const engine = ENGINES[config.engine];
     const { executable, detection } = config;
     const configStatus = this.getWorkspaceConfigStatus();
-    const warning = this.binaryWarnings.get(cwd)?.kind;
+    const found = this.binaryWarnings.get(cwd);
+    // A warning from before the latest check says nothing about its engine.
+    const warning = found?.detection === detection ? found?.kind : undefined;
     const failure = this.activeFailure(cwd);
     const active = vscode.window.activeTextEditor?.document.uri.toString();
 
-    if (warning === "notInstalled" || detection === "notFound") {
+    if (warning === "notInstalled" || detection?.found === false) {
       this.statusBar.notInstalled(executable, configStatus, engine, detection);
     } else if (warning === "unexpectedOutput") {
       this.statusBar.unexpectedOutput(
@@ -470,11 +499,10 @@ export class ActionlintLinter implements vscode.Disposable {
     const settings = getConfig();
     this._configStatusCache = folders.map((folder) => {
       const config = this.detector.latest(settings, folder.uri.fsPath);
-      // Until the engine is known, any config file may be the right one.
-      const names = config
-        ? ENGINES[config.engine].configFileNames
-        : ALL_CONFIG_FILE_NAMES;
-      const found = findConfigFile(folder.uri.fsPath, names);
+      const found = findConfigFile(
+        folder.uri.fsPath,
+        configFileNamesFor(config),
+      );
       if (found) {
         return {
           name: folder.name,
@@ -499,13 +527,9 @@ export class ActionlintLinter implements vscode.Disposable {
    */
   private processResult(
     document: vscode.TextDocument,
-    config: ActionlintConfig,
-    cwd: string,
-    filePath: string,
-    result: RunResult,
-    elapsed: number,
-    content: string,
+    { config, cwd, filePath, content, result, elapsed }: Run,
   ): void {
+    const { detection } = config;
     if (result.command && result.args) {
       const quoted = result.args.map((a) =>
         /[\s"'\\]/.test(a) ? `'${a}'` : a,
@@ -524,11 +548,6 @@ export class ActionlintLinter implements vscode.Disposable {
     const hadWarning = this.binaryWarnings.has(cwd);
     const state = this.getDocState(document.uri.toString());
 
-    if (result.failure === "notInstalled" || result.brokenBinary) {
-      // Look for a working engine on the next lint.
-      this.detector.invalidate(cwd);
-    }
-
     if (result.executionError) {
       const message = result.executionError;
       this.logger.error(message);
@@ -540,7 +559,11 @@ export class ActionlintLinter implements vscode.Disposable {
         alreadyShown = [...this.binaryWarnings.values()].some(
           (w) => w.message === message,
         );
-        this.binaryWarnings.set(cwd, { kind: "notInstalled", message });
+        this.binaryWarnings.set(cwd, {
+          kind: "notInstalled",
+          message,
+          detection,
+        });
         state.failure = undefined;
       } else {
         alreadyShown = [...this.docs.values()].some(
@@ -566,6 +589,7 @@ export class ActionlintLinter implements vscode.Disposable {
         this.binaryWarnings.set(cwd, {
           kind: "unexpectedOutput",
           message: result.warning,
+          detection,
         });
         this.showNotification("warning", config, result.warning);
       }
@@ -603,7 +627,18 @@ export class ActionlintLinter implements vscode.Disposable {
     return this.diagnostics.get(uri) ?? [];
   }
 
-  async lintDocument(document: vscode.TextDocument): Promise<void> {
+  /**
+   * Lint a document and show the result.
+   *
+   * @param refreshOthers Whether to lint the directory's other documents
+   *                      too when this shows that their results are
+   *                      outdated. False for those lints themselves, so
+   *                      that documents do not keep triggering each other.
+   */
+  async lintDocument(
+    document: vscode.TextDocument,
+    refreshOthers = true,
+  ): Promise<void> {
     const settings = getConfig();
 
     if (!settings.enable) {
@@ -625,53 +660,15 @@ export class ActionlintLinter implements vscode.Disposable {
       return;
     }
 
-    const folder = workspaceFolderOf(document);
-    const cwd = workingDirectory(document, folder);
     try {
       const key = document.uri.toString();
       const task = this.getDocState(key).task;
 
-      const content = document.getText();
-
       // Determining the engine is part of the task, so that a newer lint
       // also supersedes one that is still waiting for it.
-      const run = await task.run(async (signal) => {
-        const config =
-          this.detector.known(settings, cwd) ??
-          (await this.resolveConfig(settings, cwd));
-        if (signal.aborted) {
-          return undefined;
-        }
-
-        const engine = ENGINES[config.engine];
-        const filePath = this.stdinFilename(document, folder, engine);
-        if (this.isActiveDocument(document)) {
-          this.statusBar.running(
-            config.executable,
-            this.getWorkspaceConfigStatus(),
-            engine,
-            config.detection,
-          );
-        }
-        this.logger.debug(`Linting ${filePath}`);
-        const start = Date.now();
-        const result: RunResult =
-          config.detection === "notFound"
-            ? {
-                errors: [],
-                failure: "notInstalled",
-                executionError: notFoundMessage(config),
-              }
-            : await this.runner(
-                content,
-                filePath,
-                config,
-                cwd,
-                vscode.workspace.isTrusted,
-                signal,
-              );
-        return { config, filePath, result, elapsed: Date.now() - start };
-      });
+      const run = await task.run((signal) =>
+        this.runEngine(document, settings, signal),
+      );
 
       // A newer lint was started while we were waiting —
       // discard these stale results.
@@ -685,31 +682,96 @@ export class ActionlintLinter implements vscode.Disposable {
         return;
       }
 
-      // Another document's lint can replace a broken engine meanwhile.
-      // Results of the old one must not affect the directory anymore.
-      const current = this.detector.latest(settings, cwd);
-      if (current && current.engine !== run.config.engine) {
-        return this.lintDocument(document);
+      // Another document's lint can check for engines meanwhile. A result
+      // from before that must not affect the directory anymore.
+      const current = this.detector.latest(settings, run.cwd);
+      if (current && current.detection !== run.config.detection) {
+        return this.lintDocument(document, refreshOthers);
       }
 
-      this.processResult(
-        document,
-        run.config,
-        cwd,
-        run.filePath,
-        run.result,
-        run.elapsed,
-        content,
-      );
+      // With an engine that works again, other documents may lack findings
+      // or have some of the previous engine.
+      const recovered =
+        !isBinaryProblem(run.result) &&
+        (run.replaced || this.binaryWarnings.has(run.cwd));
+      this.processResult(document, run);
+      if (recovered && refreshOthers) {
+        for (const other of vscode.workspace.textDocuments) {
+          if (other !== document && workingDirectory(other) === run.cwd) {
+            this.lintDocument(other, false);
+          }
+        }
+      }
     } catch (err) {
       this.logger.error(
         `Unexpected error linting ${document.uri.toString()}: ${err}`,
       );
+      const cwd = workingDirectory(document);
       const config = this.detector.latest(settings, cwd);
       if (config && !this.disposed && this.isActiveDocument(document)) {
         this.resolveStatusBarState(config, cwd);
       }
     }
+  }
+
+  /**
+   * Lint a document with the engine for its directory. When an engine that
+   * was chosen automatically does not run, looks for one again and retries.
+   * Returns undefined when aborted.
+   */
+  private async runEngine(
+    document: vscode.TextDocument,
+    settings: ActionlintSettings,
+    signal: AbortSignal,
+  ): Promise<Run | undefined> {
+    const folder = workspaceFolderOf(document);
+    const cwd = workingDirectory(document, folder);
+    const content = document.getText();
+
+    let config =
+      this.detector.known(settings, cwd) ??
+      (await this.resolveConfig(settings, cwd));
+    for (let replaced = false; !signal.aborted; replaced = true) {
+      const engine = ENGINES[config.engine];
+      const filePath = this.stdinFilename(document, folder, engine);
+      if (this.isActiveDocument(document)) {
+        this.statusBar.running(
+          config.executable,
+          this.getWorkspaceConfigStatus(),
+          engine,
+          config.detection,
+        );
+      }
+      this.logger.debug(`Linting ${filePath}`);
+      const start = Date.now();
+      const result: RunResult =
+        config.detection?.found === false
+          ? {
+              errors: [],
+              failure: "notInstalled",
+              executionError: notFoundMessage(config),
+            }
+          : await this.runner(
+              content,
+              filePath,
+              config,
+              cwd,
+              vscode.workspace.isTrusted,
+              signal,
+            );
+      const elapsed = Date.now() - start;
+
+      const { detection } = config;
+      if (!signal.aborted && detection?.found && isBinaryProblem(result)) {
+        this.detector.invalidate(cwd, detection);
+        if (!replaced) {
+          config = await this.resolveConfig(settings, cwd);
+          continue;
+        }
+      }
+      return { config, cwd, filePath, content, result, elapsed, replaced };
+    }
+    return undefined;
   }
 
   /** Name under which the engine sees the content of a document. */

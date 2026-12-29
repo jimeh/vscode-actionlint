@@ -65,12 +65,16 @@ export interface ActionlintConfig extends CommonSettings {
   engine: EngineId;
   /** Executable of the selected engine. */
   executable: string;
-  /**
-   * Outcome of looking for an engine that runs. Absent when the settings
-   * determine the engine.
-   */
+  /** Check that chose the engine. Absent when the settings determine it. */
   detection?: EngineDetection;
 }
 
-/** With "notFound", no engine can run and `engine` is only a stand-in. */
-export type EngineDetection = "found" | "notFound";
+/**
+ * Outcome of checking for an engine that runs. Compare by reference to tell
+ * whether something belongs to the current outcome for a directory.
+ */
+export interface EngineDetection {
+  readonly engine: EngineId;
+  /** When false, no engine runs and `engine` is only a stand-in. */
+  readonly found: boolean;
+}

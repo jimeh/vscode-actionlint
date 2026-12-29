@@ -650,12 +650,15 @@ suite("runActionlint — engine invocation", () => {
       [127, 0o755, true],
       [1, 0o755, true], // without output, like a shim
       [0, 0o644, true], // not executable
+      ["$(kill -KILL $$)", 0o755, true],
       [3, 0o755, false],
       [0, 0o755, false],
+      // More output than the runner accepts.
+      ["$(head -c 2000000 /dev/zero >&3)", 0o755, false],
     ] as const) {
       const executable = writeFakeExecutable(
         tmpDir,
-        `cat >/dev/null\nexit ${exitCode}`,
+        `exec 3>&1\ncat >/dev/null\nexit ${exitCode}`,
       );
       fs.chmodSync(executable, mode);
       const result = await runActionlint(

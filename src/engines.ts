@@ -77,7 +77,7 @@ const arbitreSeverityMap: Record<string, vscode.DiagnosticSeverity> = {
 /** Explain that the executable of the selected engine does not exist. */
 export function notFoundMessage(config: ActionlintConfig): string {
   const { actionlint, arbitre } = ENGINES;
-  if (config.detection === "notFound") {
+  if (config.detection?.found === false) {
     return (
       "Neither actionlint nor arbitre could be run. Install " +
       `actionlint (${actionlint.installUrl}) or ` +
@@ -92,6 +92,18 @@ export function notFoundMessage(config: ActionlintConfig): string {
     `Install it (${engine.installUrl}) ` +
     `or set actionlint.${engine.executableSetting} in settings.`
   );
+}
+
+/**
+ * Basenames of the config files to consider, in priority order. Covers
+ * every engine while it is unknown which one will run.
+ */
+export function configFileNamesFor(config?: ActionlintConfig): string[] {
+  const engines =
+    config && config.detection?.found !== false
+      ? [ENGINES[config.engine]]
+      : Object.values(ENGINES);
+  return engines.flatMap((engine) => engine.configFileNames);
 }
 
 /** Flags both engines share, apart from the number of dashes. */
