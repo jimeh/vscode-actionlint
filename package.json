@@ -2,7 +2,7 @@
   "name": "actionlint",
   "displayName": "actionlint for VS Code",
   "description": "Lint GitHub Actions workflow files using actionlint or arbitre",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "jimeh",
   "author": {
     "name": "Jim Myhrberg"
